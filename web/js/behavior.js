@@ -107,7 +107,7 @@ export class Autonomy {
       if (!this.ensureStanding()) return;
       const m = this.manual;
       if (m.vx || m.vy || m.wz) this.move(m.vx, m.vy, m.wz);
-      this.status = 'WASD 이동 · QE 게걸음 · Shift 빠르게 · Space 정지';
+      this.status = '방향키/WASD 이동 · QE 게걸음 · Shift 빠르게 · Space 정지';
       return;
     }
     if (this.mode === 'dock') return this._dock(dt);

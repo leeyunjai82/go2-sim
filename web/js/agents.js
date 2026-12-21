@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { planPath } from './nav.js';
 import { SIM } from './config.js';
+import { applyTexture } from './textures.js';
 
 let NEXT_ID = 1;
 const ROLE_STYLE = {
@@ -236,6 +237,22 @@ export class Anomaly {
       const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.3, 0.6, 12), new THREE.MeshStandardMaterial({ color: 0x333333 }));
       bin.rotation.x = Math.PI / 2; bin.position.z = 0.3;
       this.obj.add(bin);
+      // 외부 불꽃 이미지(fire.png)가 있으면 원뿔 대신 카메라를 향하는 스프라이트로 표시
+      const spMat = new THREE.SpriteMaterial({ transparent: true, depthWrite: false, opacity: 0 });
+      this.sprite = new THREE.Sprite(spMat);
+      this.sprite.scale.set(1.2, 1.6, 1);
+      this.sprite.position.z = 1.15;
+      this.sprite.visible = false;
+      this.obj.add(this.sprite);
+      applyTexture(spMat, 'fire', {
+        onLoad: (t) => {
+          const ar = t.image.width / t.image.height;
+          this.spriteBase = [1.6 * ar, 1.6];
+          spMat.opacity = 1;
+          this.sprite.visible = true;
+          this.flames.forEach((f) => { f.visible = false; });
+        },
+      });
       this.light = new THREE.PointLight(0xff7a20, 25, 12, 1.6);
       this.light.position.z = 1.2;
       this.obj.add(this.light);
@@ -243,9 +260,20 @@ export class Anomaly {
       this.obstacle = { cx: x, cy: y, hx: 0.4, hy: 0.4, rot: 0, z0: 0, z1: 0.6, occlude: false, collide: true, kind: 'fire' };
     } else if (kind === 'spill') {
       this.label = 'spill · 누유';
-      const m = new THREE.Mesh(new THREE.CircleGeometry(1, 24), new THREE.MeshStandardMaterial({ color: 0x1a2430, roughness: 0.05, metalness: 0.8 }));
+      const spillMat = new THREE.MeshStandardMaterial({ color: 0x1a2430, roughness: 0.05, metalness: 0.8 });
+      const m = new THREE.Mesh(new THREE.CircleGeometry(1, 24), spillMat);
       m.scale.set(1.4, 0.8, 1); m.position.z = 0.012;
       this.obj.add(m);
+      // 외부 얼룩 이미지(spill.png, 투명 배경)가 있으면 2.8 m x 1.6 m 사각 decal 로 교체
+      applyTexture(spillMat, 'spill', {
+        onLoad: () => {
+          m.geometry.dispose();
+          m.geometry = new THREE.PlaneGeometry(2.8, 1.6);
+          m.scale.set(1, 1, 1);
+          Object.assign(spillMat, { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -20, polygonOffsetUnits: -80, metalness: 0.3, roughness: 0.15 });
+          spillMat.needsUpdate = true;
+        },
+      });
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.88, 14), new THREE.MeshStandardMaterial({ color: 0x2060b0, metalness: 0.4 }));
       drum.position.set(1.3, 0.3, 0.3); drum.rotation.z = 0.4;
       this.obj.add(drum);
@@ -254,6 +282,7 @@ export class Anomaly {
     } else { // fallen box
       this.label = 'box · 낙하물';
       const mat = new THREE.MeshStandardMaterial({ color: 0xb88a55, roughness: 0.9 });
+      applyTexture(mat, 'cardboard');
       for (let i = 0; i < 3; i++) {
         const b = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.5), mat);
         b.position.set((Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 0.8, 0.25);
@@ -278,6 +307,10 @@ export class Anomaly {
         f.scale.set(1, 1, s); f.position.z = 0.5 + s * 0.35;
       });
       this.light.intensity = 20 + 8 * Math.sin(t * 13);
+      if (this.spriteBase && this.sprite.visible) {
+        const s = 1 + 0.08 * Math.sin(t * 11) + 0.05 * Math.sin(t * 23);
+        this.sprite.scale.set(this.spriteBase[0] * (2 - s), this.spriteBase[1] * s, 1);
+      }
     }
   }
 

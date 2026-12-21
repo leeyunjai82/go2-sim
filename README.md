@@ -55,13 +55,31 @@ python 01_sport_basic.py --target real --iface enp3s0
 
 `examples/robot_config.py` 의 `TARGETS` 에서 domain/인터페이스를 관리합니다 (sim: domain 1 / `lo`, real: domain 0 / 로봇과 연결된 NIC). 실기 모드는 실행 전 안전 확인을 묻습니다.
 
+### 4) 방향키 조종 (웹 UI → DDS → 시뮬/실기)
+
+웹 패널의 **방향키 조종**(화면 방향키, 키보드 ↑↓←→ / WASD / QE)은 입력을 `SportClient.Move(vx, vy, vyaw)` 와 같은 요청(api_id 1008, parameter `{"x","y","z"}`)으로 만들어 20 Hz 로 보내고, 떼면 `StopMove`(1003)를 보냅니다. Sport API 버튼도 같은 경로를 탑니다.
+
+- **시뮬 직접**(기본): 브리지 없이 브라우저 안 시뮬레이터에 전달합니다.
+- **DDS 경유**: 텔레옵 릴레이를 실행하고 패널에서 `DDS 경유` 를 누르면, 요청이 실제 DDS `rt/api/sport/request` 로 나갑니다.
+
+```bash
+python bridge/pidog_teleop_relay.py                                # 시뮬 (pidog_sim_bridge.py 도 실행 중이어야 함)
+```
+
+```bash
+python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
+```
+
+릴레이 안전 장치: 속도 상한(`--max-vx 0.6 --max-vy 0.4 --max-wz 1.0`), 데드맨(Move 가 0.5 s 끊기면 StopMove), 웹 연결 끊김 시 StopMove, 플립/점프 등 위험 API 거부(3203). 실기 연결 중에는 패널에 "실기 제어 중" 이 빨간색으로 표시됩니다. 실기에서는 `기립`(StandUp → BalanceStand) 후 이동하세요.
+
 ## 시뮬레이터 기능
 
 | 항목 | 내용 |
 |---|---|
 | 월드 | 약 150 × 120 m 산업단지: 물류창고(랙 10열, 하역장), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스·정문, 충전 스테이션. 주/야간(가로등, 헤드라이트, 창문 조명) |
 | 시나리오 | 야간 보안 순찰(침입자 무작위 출현 → 탐지·접근·경고·확보), 물류창고 이상 점검(화재/누유/낙하물, 작업자는 인가 인원), 공원 실종자 수색, 자유 주행 |
-| 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(WASD), SDK 외부 제어 |
+| 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(방향키), SDK 외부 제어 |
+| 텍스처 | `web/assets/textures/` 에 이미지를 넣으면 자동 적용 (없으면 코드 생성 텍스처). 목록·프롬프트는 [docs/asset_prompts.md](docs/asset_prompts.md) |
 | 카메라 | 전방 카메라 PiP + 탐지 박스, `GetImageSample` 로 640×360 JPEG 제공 |
 | 탐지 | 웹 내장 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영). 실제 신경망 탐지는 클라이언트에서 카메라 프레임으로 수행 (예제 04) |
 
@@ -84,7 +102,8 @@ python 01_sport_basic.py --target real --iface enp3s0
 
 - **물리 엔진 없음.** 몸체는 속도 명령을 적분하는 기구학 모델, 다리는 trot 보행 + IK. 미끄러짐·넘어짐·계단 없음. 토크(`tau_est`)와 `foot_force` 는 정적 추정치이며 단위는 실기와 다를 수 있음.
 - **SLAM 아님.** 내장 순찰/이동은 월드 형상에서 만든 기지(旣知) 점유 격자(0.5 m) + A*, 위치는 시뮬 정답 좌표. SDK 쪽 `position` 은 실기처럼 출발점 기준 오도메트리로 쓰면 됨.
-- `Move` 명령 유지 시간 1.0 s 후 정지(시뮬 설정값). 실기 동작은 펌웨어 확인 필요 — 예제는 20 Hz 로 계속 송신.
+- `Move` 명령 유지 시간 1.0 s 후 정지(시뮬 설정값). 실기 동작은 펌웨어 확인 필요 — 예제와 방향키는 20 Hz 로 계속 송신.
+- 방향키 기본 속도(전진 0.5, 후진 0.3, 게걸음 0.3 m/s, 회전 0.8 rad/s, Shift ×2)와 릴레이 상한은 임의로 정한 보수적 값이며 실기 권장 범위 확인 필요.
 - `StandUp` 뒤 `Move` 는 시뮬에서 자동으로 보행 전환. 실기에서는 `BalanceStand` 후 `Move` 권장.
 - `SportModeState.mode` 값 표(0 idle, 1 balanceStand, 3 locomotion, 5 lieDown, 6 jointLock, 7 damping, 8 recoveryStand, 10 sit)는 Unitree 문서 기준이며 펌웨어별 차이 확인 필요.
 - 전방 카메라 장착 위치·FOV(수평 90°)·해상도(640×360), 속도 한계, 상태 발행 주기는 근사/시뮬 값. 실기 사양 확인 필요.
@@ -107,7 +126,12 @@ web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 �
   js/scenarios.js       시나리오
   js/agents.js          사람/이상 상황 객체
   js/bridge.js          브리지 WebSocket 클라이언트
-bridge/pidog_sim_bridge.py   DDS ↔ WebSocket 브리지
+  js/teleop.js          방향키 조종 (SportClient 요청 형식, 시뮬 직접 / DDS 릴레이)
+  js/textures.js        외부 텍스처 이미지 로더
+  assets/textures/      텍스처 이미지 (선택, docs/asset_prompts.md)
+bridge/pidog_sim_bridge.py    DDS ↔ WebSocket 브리지 (시뮬 쪽 서버)
+bridge/pidog_teleop_relay.py  방향키 릴레이 (WebSocket → DDS SportClient, 시뮬/실기)
+docs/asset_prompts.md   텍스처 이미지 생성 프롬프트와 저장 위치
 examples/               unitree_sdk2py 클라이언트 예제 (실기 동일 코드)
 tools/convert_meshes.py unitree_mujoco Go2 OBJ → GLB 변환
 ```

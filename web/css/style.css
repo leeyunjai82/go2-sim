@@ -93,3 +93,15 @@ code { background: #0b0e12; padding: 1px 4px; border-radius: 4px; font-size: 11p
 .ev.done { border-left: 3px solid var(--acc); } .ev.sdk { border-left: 3px solid var(--info); }
 .ev.sys { color: var(--dim); font-style: italic; }
 .ev.mode { color: #b8c4d4; }
+
+/* 방향키 조종 */
+.teleop { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.dpad { display: grid; grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(3, 40px); gap: 4px; flex: none; touch-action: none; user-select: none; }
+.dpad button { padding: 0; font-size: 18px; line-height: 1; }
+.dpad button.small { font-size: 11px; }
+.dpad button.on { background: var(--acc); color: #04140f; border-color: var(--acc); }
+.teleop-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: var(--acc); white-space: pre-wrap; word-break: break-word; }
+#teleop.real { box-shadow: inset 3px 0 0 var(--alert); }
+#teleop.real h2::after { content: '  실기 제어 중'; color: var(--alert); font-weight: 700; }
+.dot.on.real { background: var(--alert); }

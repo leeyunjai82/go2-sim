@@ -7,6 +7,7 @@ import { Perception } from './perception.js';
 import { Autonomy, AUTO_LABEL } from './behavior.js';
 import { SCENARIOS } from './scenarios.js';
 import { BridgeClient } from './bridge.js';
+import { Teleop } from './teleop.js';
 
 const $ = (id) => document.getElementById(id);
 const MODE_NAME = Object.fromEntries(Object.entries(MODE).map(([k, v]) => [v, k]));
@@ -32,6 +33,7 @@ class App {
     this.perception.sources = () => [...this.agents, ...this.anomalies, ...this.world.detectables];
     this.auto = new Autonomy(this);
     this.bridge = new BridgeClient(this);
+    this.teleop = new Teleop(this);
     this.agents = [];
     this.anomalies = [];
     this.events = [];
@@ -178,12 +180,10 @@ class App {
       b.onclick = () => this.auto.setMode(b.dataset.mode, b.dataset.mode === 'patrol' ? { route: this.scenario.route } : {});
     }
     for (const b of $('sportBtns').querySelectorAll('button')) {
-      b.onclick = () => {
-        if (this.auto.mode !== 'manual' && this.auto.mode !== 'sdk') this.auto.setMode('manual');
-        this.robot.sport(SPORT_ID[b.dataset.api], {}, 'ui');
-      };
+      // 버튼도 방향키와 같은 경로(시뮬 직접 / DDS 릴레이)로 SportClient 요청을 보낸다
+      b.onclick = () => this.teleop.request(SPORT_ID[b.dataset.api], {});
     }
-    $('speedLevel').onchange = (e) => this.robot.sport(SPORT_ID.SpeedLevel, { data: +e.target.value }, 'ui');
+    $('speedLevel').onchange = (e) => this.teleop.request(SPORT_ID.SpeedLevel, { data: +e.target.value });
     for (const b of $('camModes').querySelectorAll('button')) {
       b.onclick = () => {
         this.camMode = b.dataset.cam;
@@ -206,19 +206,57 @@ class App {
       $('btnBridge').textContent = s === 'off' || s === 'error' ? '연결' : '끊기';
     };
 
-    // 키보드 수동 조종
-    const driveKeys = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'];
+    // 방향키/WASD 조종 -> Teleop (SportClient.Move 와 같은 요청)
     addEventListener('keydown', (e) => {
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-      if (driveKeys.includes(e.code) && this.auto.mode !== 'manual') {
-        this.auto.setMode('manual');
+      if (this.teleop.keyDown(e.code)) {
+        if (this.teleop.route === 'sim' && this.auto.mode !== 'manual') this.auto.setMode('manual');
+        e.preventDefault();
       }
-      if (e.code === 'Space') { this.robot.sport(SPORT_ID.StopMove, {}, 'ui'); e.preventDefault(); }
-      this.keys.add(e.code);
+      if (e.code === 'Space') { this.teleop.press('stop'); e.preventDefault(); }
       if (e.key === 'Shift') this.keys.add('Shift');
     });
-    addEventListener('keyup', (e) => { this.keys.delete(e.code); if (e.key === 'Shift') this.keys.delete('Shift'); });
-    addEventListener('blur', () => this.keys.clear());
+    addEventListener('keyup', (e) => { this.teleop.keyUp(e.code); if (e.key === 'Shift') this.keys.delete('Shift'); });
+    addEventListener('blur', () => { this.keys.clear(); this.teleop.clear(); });
+
+    // 화면 방향키 (마우스/터치 누르고 있는 동안 이동)
+    for (const b of $('dpad').querySelectorAll('button[data-dir]')) {
+      const dir = b.dataset.dir;
+      const down = (e) => {
+        e.preventDefault();
+        b.setPointerCapture?.(e.pointerId);
+        if (dir !== 'stop' && this.teleop.route === 'sim' && this.auto.mode !== 'manual') this.auto.setMode('manual');
+        this.teleop.press(dir);
+        b.classList.add('on');
+      };
+      const up = () => { this.teleop.release(dir); b.classList.remove('on'); };
+      b.addEventListener('pointerdown', down);
+      b.addEventListener('pointerup', up);
+      b.addEventListener('pointercancel', up);
+      b.addEventListener('lostpointercapture', up);
+    }
+    $('dpad').querySelector('[data-act="stand"]').onclick = () => this.teleop.standUp();
+    $('dpad').querySelector('[data-act="down"]').onclick = () => this.teleop.request(SPORT_ID.StandDown);
+    $('teleBoost').onchange = (e) => { this.teleop.boost = e.target.checked; };
+    this.teleop.onCmd = (c, on) => {
+      $('teleCmd').textContent = `${on ? 'Move' : 'StopMove'}  x ${c.x.toFixed(2)}  y ${c.y.toFixed(2)}  z ${c.z.toFixed(2)}`;
+    };
+    $('btnRelay').onclick = () => {
+      if (this.teleop.status === 'off' || this.teleop.status === 'error') this.teleop.connect($('relayUrl').value.trim());
+      else this.teleop.disconnect();
+    };
+    this.teleop.onStatus = (s, info, hello) => {
+      const real = hello && hello.target === 'real';
+      $('relayDot').className = `dot ${s}${real ? ' real' : ''}`;
+      $('relayStatus').textContent = {
+        off: '경로: 시뮬 직접 (브라우저 내부)',
+        connecting: `릴레이 연결 시도 중... ${info}`,
+        on: `경로: DDS 경유 → ${real ? '실기' : '시뮬'} (domain ${hello?.domain}, ${hello?.iface})`,
+        error: info,
+      }[s];
+      $('btnRelay').textContent = s === 'off' || s === 'error' ? 'DDS 경유' : '직접으로';
+      $('teleop').classList.toggle('real', !!real);
+    };
 
     // 미니맵 클릭 / 바닥 더블클릭 -> 이동
     $('minimap').addEventListener('click', (e) => {
@@ -361,14 +399,6 @@ class App {
   }
 
   // ------------------------------------------------------------ loop
-  _manualInput() {
-    const k = this.keys, f = k.has('Shift') ? 1.8 : 1;
-    const m = this.auto.manual;
-    m.vx = ((k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 0.6 : 0)) * 0.8 * f;
-    m.vy = ((k.has('KeyQ') ? 1 : 0) - (k.has('KeyE') ? 1 : 0)) * 0.4 * f;
-    m.wz = ((k.has('KeyA') ? 1 : 0) - (k.has('KeyD') ? 1 : 0)) * 1.0 * f;
-  }
-
   _updateCamera(dt) {
     const r = this.robot, cam = this.camera;
     const target = new THREE.Vector3(r.pos.x, r.pos.y, 0.35);
@@ -397,7 +427,6 @@ class App {
   /** 렌더링을 제외한 시뮬레이션 1스텝 (테스트에서 빠르게 돌릴 때도 사용) */
   simStep(dt) {
     SIM.now += dt;
-    this._manualInput();
     this.auto.update(dt, this.perception.detections);
     this.robot.update(dt);
     for (const a of this.agents) a.update(dt, this.robot);
@@ -414,6 +443,7 @@ class App {
     const real = Math.min(this.clock.getDelta(), 0.25);
     const n = Math.max(1, Math.ceil(real / 0.034));
     const dt = real / n;
+    this.teleop.tick(this.keys.has('Shift'));   // 실시간 기준 20 Hz Move 송신
     for (let i = 0; i < n; i++) this.simStep(dt);
     this._updateCamera(dt);
 

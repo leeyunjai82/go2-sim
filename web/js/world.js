@@ -1,6 +1,7 @@
 // 가상 산업단지 월드: 창고(랙), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스.
 // 장애물은 모두 회전 박스(OBB)로 관리 -> 충돌, 카메라 가림 판정, 내비게이션 격자에 공통 사용.
 import * as THREE from 'three';
+import { applyTexture, boxWorldUV } from './textures.js';
 
 const rnd = (() => { let s = 12345; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
 
@@ -52,7 +53,7 @@ export class World {
 
   _materials() {
     const M = (o) => new THREE.MeshStandardMaterial(o);
-    return {
+    const mats = {
       asphalt: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#4a4d52', 0.18), [40, 30]), roughness: 0.95 }),
       grass: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#4f7a3a', 0.25, 9000), [60, 60]), roughness: 1 }),
       park: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#5c8a43', 0.25, 9000), [14, 9]), roughness: 1 }),
@@ -82,11 +83,23 @@ export class World {
       dock: M({ color: 0x1d8f5a, roughness: 0.5, emissive: 0x0a3a20 }),
       tank: M({ color: 0xdfe3e6, roughness: 0.4, metalness: 0.5 }),
     };
+    // 실제 크기 기준 UV 타일 (m). 박스 생성 전에 지정해야 한다.
+    mats.wallWh.userData.tile = [3, 3];
+    mats.roof.userData.tile = [4, 4];
+    // 외부 이미지가 있으면 교체 (없으면 위 색/코드 텍스처 유지)
+    for (const k of ['asphalt', 'grass', 'park', 'concrete']) applyTexture(mats[k], k, { keepRepeat: true });
+    applyTexture(mats.wallWh, 'wall');
+    applyTexture(mats.roof, 'roof');
+    applyTexture(mats.box, 'cardboard');
+    applyTexture(mats.boxDark, 'cardboard', { onLoad: () => mats.boxDark.color.set(0xc9b9a2) });
+    return mats;
   }
 
   // ---------------------------------------------------------------- helpers
   box(cx, cy, w, d, h, mat, { rot = 0, z0 = 0, collide = true, occlude = true, kind = 'box', shadow = true } = {}) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, d, h), mat);
+    const geom = new THREE.BoxGeometry(w, d, h);
+    if (mat.userData.tile) boxWorldUV(geom, mat.userData.tile);
+    const m = new THREE.Mesh(geom, mat);
     m.position.set(cx, cy, z0 + h / 2);
     m.rotation.z = rot;
     m.castShadow = shadow; m.receiveShadow = true;
@@ -178,7 +191,7 @@ export class World {
     this.box(x0, 15.5, t, 3, H - 2.6, M.wallWh, { z0: 2.6, collide: false, kind: 'wall' });
     wall(x1, (y0 + y1) / 2, t, y1 - y0);            // 동쪽
     // 지붕 (로봇이 실내에 있으면 숨김)
-    this.roof = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.6, y1 - y0 + 0.6, 0.3), M.roof);
+    this.roof = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(x1 - x0 + 0.6, y1 - y0 + 0.6, 0.3), M.roof.userData.tile), M.roof);
     this.roof.position.set((x0 + x1) / 2, (y0 + y1) / 2, H + 0.15);
     this.roof.castShadow = true;
     this.scene.add(this.roof);
@@ -274,16 +287,21 @@ export class World {
       g.fillStyle = '#b9bec6'; g.fillRect(0, 0, w, h);
       g.fillStyle = '#28384a';
       for (let yy = 12; yy < h; yy += 32) for (let xx = 8; xx < w; xx += 32) g.fillRect(xx, yy, 18, 16);
-    }, [8, 3]);
+    });
     const mat = new THREE.MeshStandardMaterial({ map: winTex, roughness: 0.7, emissive: 0xffd890, emissiveIntensity: 0 });
+    mat.userData.tile = [4, 4]; // 이미지 1장 = 폭 4 m x 높이 4 m (1개 층)
     const emi = canvasTex(128, 128, (g, w, h) => {
       g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
       for (let yy = 12; yy < h; yy += 32) for (let xx = 8; xx < w; xx += 32) {
         g.fillStyle = rnd() < 0.55 ? '#ffe2a0' : '#000'; g.fillRect(xx, yy, 18, 16);
       }
-    }, [8, 3]);
+    });
     mat.emissiveMap = emi;
     this.windowMats.push(mat);
+    // 외부 이미지: 낮 텍스처가 있으면 교체. 야간 마스크가 없으면 발광 끔 (배치가 달라 코드 마스크와 안 맞음)
+    applyTexture(mat, 'office_day', {
+      onLoad: () => applyTexture(mat, 'office_night', { prop: 'emissiveMap', onMissing: () => { mat.emissive.set(0x000000); } }),
+    });
     this.box((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, H, mat, { kind: 'building' });
     this.box((x0 + x1) / 2, y0 - 1.5, 8, 3, 0.3, M.wallBlue, { z0: 3.2, collide: false, occlude: false, kind: 'canopy' });
     this.box((x0 + x1) / 2 - 3.6, y0 - 2.8, 0.3, 0.3, 3.2, M.post, { kind: 'post' });
@@ -293,20 +311,25 @@ export class World {
   _containers() {
     const colors = [0xb8402e, 0x2e6bb8, 0x3c8a4a, 0xd08a2a, 0x7a7f86, 0x8a3a8a];
     const W = 2.44, L = 6.06, Hc = 2.59;
+    const mats = [], ribs = [];
     for (const cx of [-19, -13, -7, -1]) {
       for (const cy of [11, 18.5, 26, 33.5]) {
         if (rnd() < 0.15) continue;
         const stack = rnd() < 0.45 ? 2 : 1;
         for (let k = 0; k < stack; k++) {
           const mat = new THREE.MeshStandardMaterial({ color: colors[Math.floor(rnd() * colors.length)], roughness: 0.6, metalness: 0.3 });
+          mat.userData.tile = [L, Hc]; // 긴 측면에 이미지 1장
           const m = this.box(cx, cy, W, L, Hc, mat, { z0: k * Hc, collide: k === 0, kind: 'container' });
           const rib = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, L - 0.4, Hc - 0.3),
             new THREE.MeshStandardMaterial({ color: mat.color.clone().multiplyScalar(0.8), roughness: 0.7, wireframe: false }));
           rib.position.copy(m.position);
           this.scene.add(rib);
+          mats.push(mat); ribs.push(rib);
         }
       }
     }
+    // 외부 이미지(회색조 골판)는 컨테이너 색과 곱해진다. 적용되면 가짜 골판(rib) 박스는 숨김
+    applyTexture(mats, 'container', { keepColor: true, onLoad: () => ribs.forEach((r) => { r.visible = false; }) });
   }
 
   _parking() {
@@ -445,6 +468,15 @@ export class World {
     sign.position.set(d.x + 0.79, d.y, 0.7);
     sign.rotation.set(Math.PI / 2, -Math.PI / 2, 0);
     this.scene.add(sign);
+    // 외부 표지판 이미지: 폭 0.9 m 로 맞추고 비율대로 높이를 정해 기둥 위에 세움
+    applyTexture(sign.material, 'dock_sign', {
+      onLoad: (t) => {
+        const w = 0.9, h = w * t.image.height / t.image.width;
+        sign.geometry.dispose();
+        sign.geometry = new THREE.PlaneGeometry(w, h);
+        sign.position.z = 0.9 + h / 2 + 0.02;
+      },
+    });
   }
 
   // ---------------------------------------------------------------- lights

@@ -35,7 +35,9 @@
     </div>
     <div id="help" class="hidden">
       <h3>조작</h3>
-      <p><b>W/S</b> 전·후진 · <b>A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지 (키를 누르면 수동 모드로 전환)</p>
+      <p><b>↑/↓ 또는 W/S</b> 전·후진 · <b>←/→ 또는 A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지</p>
+      <p>방향키 입력은 <code>SportClient.Move(vx, vy, vyaw)</code> 와 같은 요청(api_id 1008, parameter <code>{"x","y","z"}</code>)으로 20 Hz 전송, 떼면 StopMove(1003).
+        'DDS 경유' 로 <code>bridge/pidog_teleop_relay.py</code> 에 연결하면 실제 DDS 를 거쳐 시뮬 또는 실기(<code>--target real</code>)를 움직입니다.</p>
       <p>미니맵 클릭 또는 3D 바닥 더블클릭: 해당 지점으로 이동 (A* 경로)</p>
       <h3>SDK 연결</h3>
       <p><code>python bridge/pidog_sim_bridge.py</code> 실행 후 오른쪽 패널에서 연결. 클라이언트는
@@ -89,6 +91,33 @@
           <option value="-1">Speed -1</option><option value="0" selected>Speed 0</option><option value="1">Speed 1</option>
         </select>
       </div>
+    </section>
+
+    <section id="teleop">
+      <h2>방향키 조종 <small>(SportClient.Move 와 같은 요청)</small></h2>
+      <div class="teleop">
+        <div class="dpad" id="dpad">
+          <button data-dir="left" title="좌회전 (← / A)">↶</button>
+          <button data-dir="fwd" title="전진 (↑ / W)">▲</button>
+          <button data-dir="right" title="우회전 (→ / D)">↷</button>
+          <button data-dir="sl" title="왼쪽 게걸음 (Q)">◀</button>
+          <button data-dir="stop" class="danger" title="StopMove (Space)">■</button>
+          <button data-dir="sr" title="오른쪽 게걸음 (E)">▶</button>
+          <button data-act="stand" class="small" title="StandUp → BalanceStand">기립</button>
+          <button data-dir="back" title="후진 (↓ / S)">▼</button>
+          <button data-act="down" class="small" title="StandDown">엎드림</button>
+        </div>
+        <div class="teleop-side">
+          <label class="chk"><input type="checkbox" id="teleBoost"> 빠르게 (Shift)</label>
+          <div id="teleCmd" class="mono">StopMove  x 0.00  y 0.00  z 0.00</div>
+          <div class="dim">누르는 동안 Move 20 Hz, 떼면 StopMove. 키보드 ↑↓←→ / WASD / QE.</div>
+        </div>
+      </div>
+      <div class="row">
+        <input id="relayUrl" value="ws://localhost:8766" spellcheck="false" title="pidog_teleop_relay.py 주소">
+        <button id="btnRelay">DDS 경유</button>
+      </div>
+      <div class="status-line"><span id="relayDot" class="dot off"></span><span id="relayStatus">경로: 시뮬 직접 (브라우저 내부)</span></div>
     </section>
 
     <section>
