@@ -1,0 +1,451 @@
+import { CFG, MODE, SIM } from './config.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { World } from './world.js';
+import { PiDog, SPORT_ID } from './robot.js';
+import { Perception } from './perception.js';
+import { Autonomy, AUTO_LABEL } from './behavior.js';
+import { SCENARIOS } from './scenarios.js';
+import { BridgeClient } from './bridge.js';
+
+const $ = (id) => document.getElementById(id);
+const MODE_NAME = Object.fromEntries(Object.entries(MODE).map(([k, v]) => [v, k]));
+
+class App {
+  async init() {
+    const canvas = $('c');
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.05, 400);
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.enableDamping = true;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+    this.camMode = 'follow';
+
+    this.world = new World(this.scene);
+    this.robot = new PiDog(this.scene, this.world);
+    await this.robot.load('assets/pidog.glb');
+    this.perception = new Perception(this.renderer, this.scene, this.robot, this.world);
+    this.perception.sources = () => [...this.agents, ...this.anomalies, ...this.world.detectables];
+    this.auto = new Autonomy(this);
+    this.bridge = new BridgeClient(this);
+    this.agents = [];
+    this.anomalies = [];
+    this.events = [];
+    this.keys = new Set();
+
+    this.robot.on((ev) => {
+      if (ev.type === 'sport' && ev.source !== 'auto') {
+        const p = Object.keys(ev.param || {}).length ? ` ${JSON.stringify(ev.param)}` : '';
+        this.log(ev.source === 'sdk' ? 'sdk' : 'mode', `${ev.source === 'sdk' ? 'SDK' : 'UI'} → ${ev.api}${p}${ev.code ? ` (code ${ev.code})` : ''}`);
+      }
+    });
+
+    this._initUI();
+    this._resize();
+    addEventListener('resize', () => this._resize());
+    $('loading').remove();
+
+    const params = new URLSearchParams(location.search);
+    this.loadScenario(params.get('scenario') || 'security');
+    const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+    const bridgeUrl = params.get('bridge') || (local ? `ws://${location.hostname}:8765` : null);
+    if (bridgeUrl) { $('bridgeUrl').value = bridgeUrl; this.bridge.connect(bridgeUrl); }
+
+    this.clock = new THREE.Clock();
+    this._uiT = 0; this._mapT = 0;
+    this.renderer.setAnimationLoop(() => this._frame());
+  }
+
+  // ------------------------------------------------------------ scenario
+  loadScenario(id) {
+    const sc = SCENARIOS[id] || SCENARIOS.security;
+    this.scenarioId = id;
+    this.scenario = sc;
+    for (const a of this.agents) a.dispose();
+    for (const a of this.anomalies) a.dispose();
+    this.agents = []; this.anomalies = [];
+    this.world.buildNavGrid(0.5, 0.58);
+    this.perception.tracks.clear();
+    this.events = [];
+    $('log').innerHTML = '';
+    $('scenario').value = id;
+    $('scName').textContent = sc.name;
+    $('scDesc').textContent = sc.desc;
+    $('night').checked = sc.night;
+    this.setNight(sc.night);
+    const d = this.world.dock;
+    this.robot.sport(SPORT_ID.StandDown, {}, 'auto');
+    this.robot.anim = null;
+    this.robot.q = this.robot.q.map((_, i) => CFG.poseLie[i % 3]);
+    this.robot.mode = MODE.LIE_DOWN;
+    this.robot.ctrl = 'joint'; this.robot.gait = null;
+    this.robot.teleport(d.x, d.y + 0.15, d.yaw);
+    this.robot.soc = 100;
+    sc.setup(this);
+    this.auto.route = sc.route;
+    this.auto.prev = null;
+    this.auto.setMode(sc.autoStart, { route: sc.route, wp: 0 });
+    this.log('info', `시나리오 시작: ${sc.name}`);
+    this._drawMapStatic();
+  }
+
+  setNight(n) {
+    this.world.setNight(n);
+    this.robot.setHeadlight(n);
+  }
+
+  addAgent(a) { this.agents.push(a); }
+  addAnomaly(a) { this.anomalies.push(a); }
+  removeAgent(a) { a.dispose(); this.agents = this.agents.filter((x) => x !== a); }
+
+  // ------------------------------------------------------------ events
+  log(type, text, extra = {}) {
+    const t = new Date();
+    const ts = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    const ev = { type, text, ts, ...extra };
+    this.events.push(ev);
+    const el = document.createElement('div');
+    el.className = `ev ${type}`;
+    el.innerHTML = `<span class="t">${ts}</span><span class="m"></span>`;
+    el.querySelector('.m').textContent = text;
+    if (extra.thumb) { const im = new Image(); im.src = extra.thumb; el.appendChild(im); }
+    const log = $('log');
+    log.prepend(el);
+    while (log.children.length > 200) log.lastChild.remove();
+    if (['alert', 'warn', 'done'].includes(type) && !extra.quiet) this.banner(text, type);
+  }
+
+  banner(text, type) {
+    const b = $('banner');
+    b.textContent = text;
+    b.className = type === 'alert' ? '' : type;
+    clearTimeout(this._bannerT);
+    this._bannerT = setTimeout(() => b.classList.add('hidden'), 3500);
+  }
+
+  onDetection(d) {
+    const ref = d.ref;
+    this.scenario.onDetect(this, d);
+    const canRespond = this.auto.autoRespond && ['idle', 'patrol', 'goto'].includes(this.auto.mode);
+    const where = `(${d.pos.x.toFixed(1)}, ${d.pos.y.toFixed(1)}) ${this.world.zoneAt(d.pos.x, d.pos.y)}`;
+    if (ref.cls === 'person') {
+      if (ref.role === 'intruder' || ref.role === 'missing') {
+        if (!ref.handled) {
+          const what = ref.role === 'intruder' ? '침입자 탐지' : '요구조자 탐지';
+          this.log('alert', `${what}! ${(d.conf * 100).toFixed(0)}% · ${d.dist.toFixed(1)} m · ${where}`, { thumb: this.perception.thumbnail(d), pos: d.pos });
+          if (canRespond) this.auto.setMode('track', { target: ref });
+        }
+      } else if (!ref.logged) {
+        this.log('info', `${ref.label} 확인 — 인가 인원, 경보 없음`, { thumb: this.perception.thumbnail(d) });
+      }
+    } else if (['fire', 'spill', 'box'].includes(ref.cls) && !ref.logged) {
+      this.log('warn', `이상 탐지: ${ref.label} · ${d.dist.toFixed(1)} m · ${where}`, { thumb: this.perception.thumbnail(d), pos: d.pos });
+      if (canRespond) this.auto.setMode('inspect', { target: ref });
+    }
+    ref.logged = true;
+  }
+
+  onCheckpoint() {}
+  onEngage(tg) {
+    if (tg.cls !== 'person') this.log('info', `현장 확인: ${tg.label} (${tg.position.x.toFixed(1)}, ${tg.position.y.toFixed(1)}) — 관제 보고`, { quiet: true });
+  }
+  onSecured(tg) {
+    this.log('done', `${tg.label} 확보 (투항)`);
+    if (this.scenario.onSecured) this.scenario.onSecured(this, tg);
+  }
+
+  onExternalCommand(api) {
+    if (this.auto.mode !== 'sdk') {
+      this.auto.setMode('sdk');
+      this.log('sdk', `SDK 클라이언트 명령 수신(${api}) → 외부 제어 모드로 전환`);
+    }
+  }
+
+  // ------------------------------------------------------------ UI
+  _initUI() {
+    const sel = $('scenario');
+    for (const [id, sc] of Object.entries(SCENARIOS)) {
+      const o = document.createElement('option'); o.value = id; o.textContent = sc.name; sel.appendChild(o);
+    }
+    $('btnStart').onclick = () => this.loadScenario(sel.value);
+    $('night').onchange = (e) => this.setNight(e.target.checked);
+    $('autoRespond').onchange = (e) => { this.auto.autoRespond = e.target.checked; };
+    for (const b of $('autoModes').querySelectorAll('button')) {
+      b.onclick = () => this.auto.setMode(b.dataset.mode, b.dataset.mode === 'patrol' ? { route: this.scenario.route } : {});
+    }
+    for (const b of $('sportBtns').querySelectorAll('button')) {
+      b.onclick = () => {
+        if (this.auto.mode !== 'manual' && this.auto.mode !== 'sdk') this.auto.setMode('manual');
+        this.robot.sport(SPORT_ID[b.dataset.api], {}, 'ui');
+      };
+    }
+    $('speedLevel').onchange = (e) => this.robot.sport(SPORT_ID.SpeedLevel, { data: +e.target.value }, 'ui');
+    for (const b of $('camModes').querySelectorAll('button')) {
+      b.onclick = () => {
+        this.camMode = b.dataset.cam;
+        $('camModes').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+        this.controls.enabled = this.camMode === 'orbit';
+        if (this.camMode === 'orbit') this.controls.target.copy(this.robot.pos);
+      };
+    }
+    this.controls.enabled = false;
+    $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
+    $('btnHelpClose').onclick = () => $('help').classList.add('hidden');
+    $('btnClearLog').onclick = () => { $('log').innerHTML = ''; };
+    $('btnBridge').onclick = () => {
+      if (this.bridge.status === 'off' || this.bridge.status === 'error') this.bridge.connect($('bridgeUrl').value.trim());
+      else this.bridge.disconnect();
+    };
+    this.bridge.onStatus = (s, info) => {
+      $('bridgeDot').className = `dot ${s}`;
+      $('bridgeStatus').textContent = { off: '연결 안 됨', connecting: `연결 시도 중... ${info}`, on: `연결됨 ${info}`, error: info }[s];
+      $('btnBridge').textContent = s === 'off' || s === 'error' ? '연결' : '끊기';
+    };
+
+    // 키보드 수동 조종
+    const driveKeys = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'];
+    addEventListener('keydown', (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+      if (driveKeys.includes(e.code) && this.auto.mode !== 'manual') {
+        this.auto.setMode('manual');
+      }
+      if (e.code === 'Space') { this.robot.sport(SPORT_ID.StopMove, {}, 'ui'); e.preventDefault(); }
+      this.keys.add(e.code);
+      if (e.key === 'Shift') this.keys.add('Shift');
+    });
+    addEventListener('keyup', (e) => { this.keys.delete(e.code); if (e.key === 'Shift') this.keys.delete('Shift'); });
+    addEventListener('blur', () => this.keys.clear());
+
+    // 미니맵 클릭 / 바닥 더블클릭 -> 이동
+    $('minimap').addEventListener('click', (e) => {
+      const r = e.target.getBoundingClientRect();
+      const p = this._mapToWorld(e.clientX - r.left, e.clientY - r.top);
+      this.auto.setMode('goto', { x: p.x, y: p.y });
+    });
+    this.renderer.domElement.addEventListener('dblclick', (e) => {
+      const r = this.renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, this.camera);
+      const hit = new THREE.Vector3();
+      if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit)) this.auto.setMode('goto', { x: hit.x, y: hit.y });
+    });
+  }
+
+  _resize() {
+    const v = $('view');
+    const w = v.clientWidth, h = v.clientHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    const po = $('pipOverlay');
+    po.width = 400 * 2; po.height = 225 * 2;
+  }
+
+  // ------------------------------------------------------------ minimap
+  _mapToWorld(px, py) {
+    const b = this.world.bounds, s = this._mapScale;
+    return { x: b.x0 + px / s, y: b.y1 - py / s };
+  }
+
+  _w2m(x, y) {
+    const b = this.world.bounds, s = this._mapScale;
+    return [(x - b.x0) * s, (b.y1 - y) * s];
+  }
+
+  _drawMapStatic() {
+    const cv = $('minimap');
+    const b = this.world.bounds;
+    this._mapScale = cv.width / (b.x1 - b.x0);
+    const off = document.createElement('canvas');
+    off.width = cv.width; off.height = cv.height;
+    const g = off.getContext('2d');
+    g.fillStyle = '#26331f'; g.fillRect(0, 0, off.width, off.height);
+    const z = this.world.zones.site;
+    const [sx0, sy0] = this._w2m(z.x0, z.y1), [sx1, sy1] = this._w2m(z.x1, z.y0);
+    g.fillStyle = '#30343a'; g.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
+    const pk = this.world.zones.park;
+    const [px0, py0] = this._w2m(pk.x0, pk.y1), [px1, py1] = this._w2m(pk.x1, pk.y0);
+    g.fillStyle = '#2f4a2a'; g.fillRect(px0, py0, px1 - px0, py1 - py0);
+    for (const o of this.world.obstacles) {
+      if (!o.collide && o.kind !== 'canopy') continue;
+      if (o.kind === 'canopy') continue;
+      g.fillStyle = { wall: '#c9ccd1', rack: '#4a78c0', container: '#b0703a', car: '#7a8290', building: '#8a95a5',
+        tree: '#4d8a3e', bush: '#3d7032', fence: '#6a7078', fire: '#ff8020', box: '#ffd23b' }[o.kind] || '#777';
+      g.save();
+      const [cx, cy] = this._w2m(o.cx, o.cy);
+      g.translate(cx, cy); g.rotate(-o.rot);
+      const s = this._mapScale;
+      g.fillRect(-o.hx * s, -o.hy * s, Math.max(1, 2 * o.hx * s), Math.max(1, 2 * o.hy * s));
+      g.restore();
+    }
+    const d = this.world.dock;
+    const [dx, dy] = this._w2m(d.x, d.y);
+    g.fillStyle = '#1dd08a'; g.fillRect(dx - 3, dy - 3, 6, 6);
+    this._mapStatic = off;
+  }
+
+  _drawMap() {
+    const cv = $('minimap'), g = cv.getContext('2d');
+    g.drawImage(this._mapStatic, 0, 0);
+    const route = this.auto.route;
+    if (route.length) {
+      g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
+      g.beginPath();
+      route.forEach((p, i) => { const [x, y] = this._w2m(p.x, p.y); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+      g.closePath(); g.stroke(); g.setLineDash([]);
+      route.forEach((p, i) => {
+        const [x, y] = this._w2m(p.x, p.y);
+        g.fillStyle = i === this.auto.wp && this.auto.mode === 'patrol' ? '#36c2a0' : 'rgba(255,255,255,.5)';
+        g.fillRect(x - 1.5, y - 1.5, 3, 3);
+      });
+    }
+    const path = this.auto.follow.path;
+    if (path) {
+      g.strokeStyle = '#36e0ff'; g.lineWidth = 1.5; g.beginPath();
+      const [rx, ry] = this._w2m(this.robot.pos.x, this.robot.pos.y); g.moveTo(rx, ry);
+      for (let i = this.auto.follow.idx; i < path.length; i++) { const [x, y] = this._w2m(path[i].x, path[i].y); g.lineTo(x, y); }
+      g.stroke();
+    }
+    const truth = $('showTruth').checked;
+    const now = SIM.now;
+    for (const a of [...this.agents, ...this.anomalies]) {
+      const tr = this.perception.tracks.get(a);
+      const known = tr && tr.confirmed && now - tr.last < 3;
+      if (!truth && !known) continue;
+      const [x, y] = this._w2m(a.position.x, a.position.y);
+      g.fillStyle = a.role === 'intruder' ? '#ff4d4d' : a.role === 'missing' ? '#ff4dd2' : a.role ? '#ffd23b' : '#ff9a1a';
+      g.globalAlpha = known ? 1 : 0.45;
+      g.beginPath(); g.arc(x, y, known ? 3.5 : 2.5, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = 1;
+    }
+    // 로봇 + 카메라 FOV
+    const r = this.robot;
+    const [x, y] = this._w2m(r.pos.x, r.pos.y);
+    const yaw = -(r.yaw + (r.eulerCur ? r.eulerCur.y : 0));
+    const h = (CFG.cam.hfov * Math.PI) / 360;
+    const L = CFG.detect.range * this._mapScale * 0.5;
+    g.fillStyle = 'rgba(54,194,160,.18)';
+    g.beginPath(); g.moveTo(x, y); g.arc(x, y, L, yaw - h, yaw + h); g.closePath(); g.fill();
+    g.save(); g.translate(x, y); g.rotate(yaw);
+    g.fillStyle = '#36c2a0'; g.beginPath(); g.moveTo(6, 0); g.lineTo(-4, 3.5); g.lineTo(-4, -3.5); g.closePath(); g.fill();
+    g.restore();
+  }
+
+  // ------------------------------------------------------------ status
+  _updateStatus() {
+    const r = this.robot, s = r.getState();
+    const kv = [
+      ['mode', `${s.mode} ${MODE_NAME[s.mode] || ''}`],
+      ['gait_type', s.gait_type],
+      ['position', s.position.map((v) => v.toFixed(2)).join(', ')],
+      ['yaw', `${((s.rpy[2] * 180) / Math.PI).toFixed(1)}°`],
+      ['velocity', s.velocity.slice(0, 2).map((v) => v.toFixed(2)).join(', ')],
+      ['body_height', s.body_height.toFixed(3)],
+      ['위치', this.world.zoneAt(r.pos.x, r.pos.y)],
+      ['SpeedLevel', r.speedLevel],
+    ];
+    $('state').innerHTML = kv.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    $('socBar').style.width = `${r.soc}%`;
+    $('socBar').style.background = r.soc < 20 ? 'var(--alert)' : r.charging ? 'var(--info)' : 'var(--acc)';
+    $('socTxt').textContent = `배터리 ${r.soc.toFixed(0)}% ${r.charging ? '(충전 중)' : ''}`;
+    $('autoStatus').textContent = `[${AUTO_LABEL[this.auto.mode]}] ${this.auto.status}`;
+    $('autoModes').querySelectorAll('button').forEach((b) => {
+      const m = this.auto.mode;
+      b.classList.toggle('on', b.dataset.mode === m || (b.dataset.mode === 'patrol' && (m === 'track' || m === 'inspect') && this.auto.prev?.mode === 'patrol'));
+    });
+    $('objectives').innerHTML = this.scenario.objectives(this).map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+  }
+
+  // ------------------------------------------------------------ loop
+  _manualInput() {
+    const k = this.keys, f = k.has('Shift') ? 1.8 : 1;
+    const m = this.auto.manual;
+    m.vx = ((k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 0.6 : 0)) * 0.8 * f;
+    m.vy = ((k.has('KeyQ') ? 1 : 0) - (k.has('KeyE') ? 1 : 0)) * 0.4 * f;
+    m.wz = ((k.has('KeyA') ? 1 : 0) - (k.has('KeyD') ? 1 : 0)) * 1.0 * f;
+  }
+
+  _updateCamera(dt) {
+    const r = this.robot, cam = this.camera;
+    const target = new THREE.Vector3(r.pos.x, r.pos.y, 0.35);
+    if (this.camMode === 'follow') {
+      const yaw = r.yaw;
+      // 카메라가 벽/랙 뒤로 들어가지 않도록 시선 검사 후 거리 단축
+      let back = 3.4;
+      const eye = (b) => ({ x: r.pos.x - Math.cos(yaw) * b, y: r.pos.y - Math.sin(yaw) * b, z: 0.5 + b * 0.38 });
+      const from = { x: r.pos.x, y: r.pos.y, z: 0.5 };
+      while (back > 1.0 && this.world.segmentBlocked(from, eye(back))) back -= 0.3;
+      const e = eye(back);
+      const want = new THREE.Vector3(e.x, e.y, e.z);
+      cam.position.lerp(want, 1 - Math.exp(-dt * 3));
+      cam.lookAt(target.x + Math.cos(yaw), target.y + Math.sin(yaw), 0.4);
+    } else if (this.camMode === 'top') {
+      cam.position.lerp(new THREE.Vector3(r.pos.x, r.pos.y - 0.01, 40), 1 - Math.exp(-dt * 4));
+      cam.lookAt(r.pos.x, r.pos.y, 0);
+    } else {
+      const delta = target.clone().sub(this.controls.target);
+      cam.position.add(delta);
+      this.controls.target.copy(target);
+      this.controls.update();
+    }
+  }
+
+  /** 렌더링을 제외한 시뮬레이션 1스텝 (테스트에서 빠르게 돌릴 때도 사용) */
+  simStep(dt) {
+    SIM.now += dt;
+    this._manualInput();
+    this.auto.update(dt, this.perception.detections);
+    this.robot.update(dt);
+    for (const a of this.agents) a.update(dt, this.robot);
+    for (const a of this.anomalies) a.update(dt);
+    this.scenario.update(this, dt);
+    const newly = this.perception.update(dt);
+    if (newly && newly.length) this.auto.onDetections(newly);
+    this.world.follow(this.robot.pos.x, this.robot.pos.y);
+    this.bridge.tick(dt);
+  }
+
+  _frame() {
+    // 렌더링이 느려도(저사양 GPU) sim 시간이 실시간을 따라가도록 1/30 s 이하로 나눠 여러 번 스텝
+    const real = Math.min(this.clock.getDelta(), 0.25);
+    const n = Math.max(1, Math.ceil(real / 0.034));
+    const dt = real / n;
+    for (let i = 0; i < n; i++) this.simStep(dt);
+    this._updateCamera(dt);
+
+    const R = this.renderer;
+    R.setScissorTest(false);
+    const size = R.getSize(new THREE.Vector2());
+    R.setViewport(0, 0, size.x, size.y);
+    R.render(this.scene, this.camera);
+    // PiP: 로봇 전방 카메라
+    const pip = $('pip').getBoundingClientRect(), cv = R.domElement.getBoundingClientRect();
+    const px = pip.left - cv.left, py = cv.bottom - pip.bottom;
+    R.setScissorTest(true);
+    R.setScissor(px, py, pip.width, pip.height);
+    R.setViewport(px, py, pip.width, pip.height);
+    R.render(this.scene, this.robot.camera);
+    R.setScissorTest(false);
+    R.setViewport(0, 0, size.x, size.y);
+
+    const po = $('pipOverlay'), g = po.getContext('2d');
+    g.clearRect(0, 0, po.width, po.height);
+    this.perception.drawBoxes(g, po.width / CFG.cam.width);
+    $('detCount').textContent = this.perception.detections.length;
+
+    this._uiT += dt; this._mapT += dt;
+    if (this._uiT > 0.2) { this._uiT = 0; this._updateStatus(); }
+    if (this._mapT > 0.1) { this._mapT = 0; this._drawMap(); }
+  }
+}
+
+const app = new App();
+window.app = app;
+app.init().catch((e) => {
+  console.error(e);
+  $('loading').textContent = `초기화 실패: ${e.message}`;
+});

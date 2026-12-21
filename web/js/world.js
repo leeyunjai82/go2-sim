@@ -1,0 +1,649 @@
+// 가상 산업단지 월드: 창고(랙), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스.
+// 장애물은 모두 회전 박스(OBB)로 관리 -> 충돌, 카메라 가림 판정, 내비게이션 격자에 공통 사용.
+import * as THREE from 'three';
+
+const rnd = (() => { let s = 12345; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
+
+function canvasTex(w, h, draw, repeat = [1, 1]) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repeat[0], repeat[1]);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function noiseFill(g, w, h, base, amp, n = 6000) {
+  g.fillStyle = base; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < n; i++) {
+    const v = (rnd() - 0.5) * amp;
+    g.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v)})`;
+    g.fillRect(rnd() * w, rnd() * h, 2, 2);
+  }
+}
+
+export class World {
+  constructor(scene) {
+    this.scene = scene;
+    this.obstacles = [];      // {cx,cy,hx,hy,rot,z0,z1,occlude,kind}
+    this.detectables = [];    // 정적 탐지 대상 (차량 등)
+    this.lamps = [];
+    this.windowMats = [];
+    this.bounds = { x0: -75, x1: 75, y0: -75, y1: 48 };
+    this.dock = { x: 2, y: -36, yaw: Math.PI / 2 };
+    this.zones = {
+      warehouse: { x0: 10.3, x1: 59.7, y0: 0.3, y1: 34.7, name: '물류창고' },
+      office: { x0: -62, x1: -32, y0: 12, y1: 36, name: '사무동' },
+      containers: { x0: -23, x1: 3, y0: 7, y1: 40, name: '컨테이너 야적장' },
+      parking: { x0: -63, x1: -27, y0: -40, y1: -10, name: '주차장' },
+      tanks: { x0: -22, x1: -3, y0: -32, y1: -16, name: '탱크 설비' },
+      park: { x0: 18, x1: 68, y0: -43, y1: -12, name: '공원/녹지' },
+      gate: { x0: -8, x1: 14, y0: -46, y1: -34, name: '정문' },
+      site: { x0: -70, x1: 70, y0: -45, y1: 45, name: '단지' },
+    };
+    this.mats = this._materials();
+    this._build();
+    this._lights();
+    this.buildNavGrid(0.5, 0.58);
+  }
+
+  _materials() {
+    const M = (o) => new THREE.MeshStandardMaterial(o);
+    return {
+      asphalt: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#4a4d52', 0.18), [40, 30]), roughness: 0.95 }),
+      grass: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#4f7a3a', 0.25, 9000), [60, 60]), roughness: 1 }),
+      park: M({ map: canvasTex(256, 256, (g, w, h) => noiseFill(g, w, h, '#5c8a43', 0.25, 9000), [14, 9]), roughness: 1 }),
+      concrete: M({ map: canvasTex(256, 256, (g, w, h) => {
+        noiseFill(g, w, h, '#a9a9a3', 0.12);
+        g.strokeStyle = 'rgba(0,0,0,0.15)'; g.lineWidth = 2; g.strokeRect(0, 0, w, h);
+      }, [12, 9]), roughness: 0.85 }),
+      road: M({ color: 0x3a3c40, roughness: 0.9 }),
+      line: M({ color: 0xe8e8e0, roughness: 0.6 }),
+      yellow: M({ color: 0xe0b020, roughness: 0.6 }),
+      floorYellow: M({ color: 0xe0b020, roughness: 0.6 }),
+      wallWh: M({ color: 0xc9ccd1, roughness: 0.8 }),
+      wallBlue: M({ color: 0x5a7fa6, roughness: 0.7 }),
+      roof: M({ color: 0x7c8088, roughness: 0.8 }),
+      rack: M({ color: 0x2b5fb0, roughness: 0.5, metalness: 0.4 }),
+      beam: M({ color: 0xe07020, roughness: 0.5, metalness: 0.3 }),
+      box: M({ color: 0xb88a55, roughness: 0.9 }),
+      boxDark: M({ color: 0x8f6a3f, roughness: 0.9 }),
+      pallet: M({ color: 0x9c7c52, roughness: 0.9 }),
+      metal: M({ color: 0x9aa2aa, roughness: 0.4, metalness: 0.6 }),
+      fence: M({ color: 0x8a9098, roughness: 0.5, metalness: 0.5, transparent: true, opacity: 0.55 }),
+      post: M({ color: 0x5c6168, roughness: 0.5, metalness: 0.5 }),
+      trunk: M({ color: 0x5a3e2a, roughness: 1 }),
+      leaf: M({ color: 0x3f7a35, roughness: 1 }),
+      bush: M({ color: 0x356b2c, roughness: 1 }),
+      glass: M({ color: 0x223040, roughness: 0.2, metalness: 0.6 }),
+      dock: M({ color: 0x1d8f5a, roughness: 0.5, emissive: 0x0a3a20 }),
+      tank: M({ color: 0xdfe3e6, roughness: 0.4, metalness: 0.5 }),
+    };
+  }
+
+  // ---------------------------------------------------------------- helpers
+  box(cx, cy, w, d, h, mat, { rot = 0, z0 = 0, collide = true, occlude = true, kind = 'box', shadow = true } = {}) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, d, h), mat);
+    m.position.set(cx, cy, z0 + h / 2);
+    m.rotation.z = rot;
+    m.castShadow = shadow; m.receiveShadow = true;
+    this.scene.add(m);
+    if (collide || occlude) {
+      this.obstacles.push({ cx, cy, hx: w / 2, hy: d / 2, rot, z0, z1: z0 + h, occlude, collide, kind });
+    }
+    return m;
+  }
+
+  plane(x0, y0, x1, y1, mat, z = 0.002) {
+    // 겹친 바닥면 z-fighting 방지: 높은 층일수록 depth 를 앞으로 당김 (16bit depth 환경 대응)
+    if (z > 0 && !mat.polygonOffset) {
+      const layer = Math.round(z / 0.001);
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = -layer;
+      mat.polygonOffsetUnits = -layer * 4;
+    }
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, y1 - y0), mat);
+    m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
+    m.receiveShadow = true;
+    this.scene.add(m);
+    return m;
+  }
+
+  // ---------------------------------------------------------------- build
+  _build() {
+    const M = this.mats;
+    this.plane(-200, -200, 200, 200, M.grass, 0);
+    this.plane(-70, -45, 70, 45, M.asphalt, 0.003);
+    this.plane(-6, -75, 6, -45, M.road, 0.004);
+    this.plane(18, -43, 68, -12, M.park, 0.006);
+    // 도로/차선
+    this.plane(-66, -8, 66, -2, M.road, 0.005);
+    this.plane(-4, -45, 4, -8, M.road, 0.005);
+    this.plane(29, -8, 38, 0, M.road, 0.005);
+    for (let x = -64; x < 64; x += 4) this.plane(x, -5.1, x + 2, -4.9, M.line, 0.007);
+    for (let y = -44; y < -9; y += 4) this.plane(-0.1, y, 0.1, y + 2, M.line, 0.007);
+
+    this._fence();
+    this._warehouse();
+    this._office();
+    this._containers();
+    this._parking();
+    this._tanks();
+    this._park();
+    this._gateHouse();
+    this._lampPosts();
+    this._dock();
+  }
+
+  _fence() {
+    const M = this.mats;
+    const seg = (x0, y0, x1, y1) => {
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      const rot = Math.atan2(y1 - y0, x1 - x0);
+      this.box((x0 + x1) / 2, (y0 + y1) / 2, len, 0.06, 2.2, M.fence, { rot, occlude: false, kind: 'fence', shadow: false });
+      const n = Math.floor(len / 3);
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const p = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.3, 6), M.post);
+        p.rotation.x = Math.PI / 2;
+        p.position.set(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 1.15);
+        this.scene.add(p);
+      }
+    };
+    seg(-70, -45, -6, -45); seg(6, -45, 70, -45);
+    seg(70, -45, 70, 45); seg(70, 45, -70, 45); seg(-70, 45, -70, -45);
+    // 정문 기둥/차단기
+    this.box(-6.3, -45, 0.6, 0.6, 2.6, M.wallBlue, { kind: 'gate' });
+    this.box(6.3, -45, 0.6, 0.6, 2.6, M.wallBlue, { kind: 'gate' });
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.08, 0.08), M.yellow);
+    bar.position.set(5.9, -45.6, 3.4);
+    bar.rotation.y = -1.35; // 차단기 올라간 상태
+    this.scene.add(bar);
+  }
+
+  _warehouse() {
+    const M = this.mats;
+    const x0 = 10, x1 = 60, y0 = 0, y1 = 35, H = 9, t = 0.3;
+    this.plane(x0, y0, x1, y1, M.concrete, 0.008);
+    const wall = (cx, cy, w, d) => this.box(cx, cy, w, d, H, M.wallWh, { kind: 'wall' });
+    wall((x0 + 30) / 2, y0, 30 - x0, t);           // 남쪽 (하역문 30~37)
+    wall((37 + x1) / 2, y0, x1 - 37, t);
+    this.box(33.5, y0, 7, t, H - 5, M.wallBlue, { z0: 5, collide: false, kind: 'wall' });
+    wall((x0 + x1) / 2, y1, x1 - x0, t);           // 북쪽
+    wall(x0, (y0 + 14) / 2, t, 14);                 // 서쪽 (출입문 14~17)
+    wall(x0, (17 + y1) / 2, t, y1 - 17);
+    this.box(x0, 15.5, t, 3, H - 2.6, M.wallWh, { z0: 2.6, collide: false, kind: 'wall' });
+    wall(x1, (y0 + y1) / 2, t, y1 - y0);            // 동쪽
+    // 지붕 (로봇이 실내에 있으면 숨김)
+    this.roof = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.6, y1 - y0 + 0.6, 0.3), M.roof);
+    this.roof.position.set((x0 + x1) / 2, (y0 + y1) / 2, H + 0.15);
+    this.roof.castShadow = true;
+    this.scene.add(this.roof);
+    // 바닥 안전선
+    for (const y of [3.0, 32.5]) this.plane(x0 + 1, y - 0.06, x1 - 1, y + 0.06, M.floorYellow, 0.01);
+    this.plane(32.4, 1, 32.55, 34, M.floorYellow, 0.01);
+    this.plane(38.45, 1, 38.6, 34, M.floorYellow, 0.01);
+
+    // 랙: 5열 x 2블록 (교차 통로 x=32.5~38.5)
+    this.rackRows = [6, 11.5, 17, 22.5, 28];
+    this.aisles = [];
+    for (const ry of this.rackRows) {
+      for (const [ax, bx] of [[14, 32], [39, 56]]) this._rack(ax, bx, ry);
+    }
+    for (let i = 0; i < this.rackRows.length - 1; i++) {
+      this.aisles.push((this.rackRows[i] + this.rackRows[i + 1]) / 2);
+    }
+    // 하역장 팔레트/지게차
+    for (let i = 0; i < 4; i++) this._pallet(26 + i * 1.5, 2.2, i % 2 === 0 ? 2 : 1);
+    this._forklift(44, 2.6, 0);
+    // 실내등 (야간)
+    this.indoorLights = [];
+    for (const [lx, ly] of [[22, 9], [47, 9], [22, 25], [47, 25]]) {
+      const l = new THREE.PointLight(0xfff2d8, 0, 26, 1.4);
+      l.position.set(lx, ly, 8);
+      this.scene.add(l);
+      this.indoorLights.push(l);
+    }
+  }
+
+  _rack(xa, xb, y) {
+    const M = this.mats;
+    const depth = 1.2, h = 4.6;
+    this.obstacles.push({ cx: (xa + xb) / 2, cy: y, hx: (xb - xa) / 2, hy: depth / 2, rot: 0, z0: 0, z1: h, occlude: true, collide: true, kind: 'rack' });
+    const g = new THREE.Group();
+    const upG = new THREE.BoxGeometry(0.1, 0.1, h);
+    for (let x = xa; x <= xb + 0.01; x += 2.25) {
+      for (const dy of [-depth / 2, depth / 2]) {
+        const u = new THREE.Mesh(upG, M.rack);
+        u.position.set(x, y + dy, h / 2);
+        g.add(u);
+      }
+    }
+    const beamG = new THREE.BoxGeometry(xb - xa, 0.08, 0.12);
+    for (const z of [0.15, 1.6, 3.05, 4.5]) {
+      for (const dy of [-depth / 2, depth / 2]) {
+        const b = new THREE.Mesh(beamG, M.beam);
+        b.position.set((xa + xb) / 2, y + dy, z);
+        g.add(b);
+      }
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(xb - xa, depth, 0.03), M.metal);
+      shelf.position.set((xa + xb) / 2, y, z + 0.07);
+      g.add(shelf);
+    }
+    // 적재 박스 (instanced)
+    const boxG = new THREE.BoxGeometry(1, 1, 1);
+    const inst = new THREE.InstancedMesh(boxG, M.box, 120);
+    const mtx = new THREE.Matrix4();
+    let n = 0;
+    for (const z of [0.2, 1.65, 3.1]) {
+      for (let x = xa + 0.6; x < xb - 0.5 && n < 120; x += 1.12) {
+        if (rnd() < 0.18) continue;
+        const sx = 0.8 + rnd() * 0.25, sz = 0.6 + rnd() * 0.6;
+        mtx.compose(new THREE.Vector3(x, y + (rnd() - 0.5) * 0.15, z + 0.1 + sz / 2),
+          new THREE.Quaternion(), new THREE.Vector3(sx, 0.95, sz));
+        inst.setMatrixAt(n++, mtx);
+      }
+    }
+    inst.count = n;
+    inst.castShadow = true;
+    g.add(inst);
+    g.traverse((o) => { if (o.isMesh) o.receiveShadow = true; });
+    this.scene.add(g);
+  }
+
+  _pallet(x, y, stack) {
+    const M = this.mats;
+    this.box(x, y, 1.2, 1.0, 0.15, M.pallet, { kind: 'pallet', occlude: false });
+    for (let i = 0; i < stack; i++) this.box(x, y, 1.0, 0.9, 0.5, i % 2 ? M.boxDark : M.box, { z0: 0.15 + i * 0.5, collide: false, occlude: true, kind: 'pallet' });
+  }
+
+  _forklift(x, y, rot) {
+    const M = this.mats;
+    this.box(x, y, 2.2, 1.1, 1.3, M.yellow, { rot, kind: 'forklift' });
+    this.box(x - 0.3, y, 1.2, 1.0, 1.0, M.glass, { rot, z0: 1.3, collide: false, kind: 'forklift' });
+    this.box(x + 1.3, y, 0.1, 0.9, 2.4, M.metal, { rot, kind: 'forklift' });
+  }
+
+  _office() {
+    const M = this.mats;
+    const x0 = -62, x1 = -32, y0 = 12, y1 = 36, H = 12;
+    const winTex = canvasTex(128, 128, (g, w, h) => {
+      g.fillStyle = '#b9bec6'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#28384a';
+      for (let yy = 12; yy < h; yy += 32) for (let xx = 8; xx < w; xx += 32) g.fillRect(xx, yy, 18, 16);
+    }, [8, 3]);
+    const mat = new THREE.MeshStandardMaterial({ map: winTex, roughness: 0.7, emissive: 0xffd890, emissiveIntensity: 0 });
+    const emi = canvasTex(128, 128, (g, w, h) => {
+      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+      for (let yy = 12; yy < h; yy += 32) for (let xx = 8; xx < w; xx += 32) {
+        g.fillStyle = rnd() < 0.55 ? '#ffe2a0' : '#000'; g.fillRect(xx, yy, 18, 16);
+      }
+    }, [8, 3]);
+    mat.emissiveMap = emi;
+    this.windowMats.push(mat);
+    this.box((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, H, mat, { kind: 'building' });
+    this.box((x0 + x1) / 2, y0 - 1.5, 8, 3, 0.3, M.wallBlue, { z0: 3.2, collide: false, occlude: false, kind: 'canopy' });
+    this.box((x0 + x1) / 2 - 3.6, y0 - 2.8, 0.3, 0.3, 3.2, M.post, { kind: 'post' });
+    this.box((x0 + x1) / 2 + 3.6, y0 - 2.8, 0.3, 0.3, 3.2, M.post, { kind: 'post' });
+  }
+
+  _containers() {
+    const colors = [0xb8402e, 0x2e6bb8, 0x3c8a4a, 0xd08a2a, 0x7a7f86, 0x8a3a8a];
+    const W = 2.44, L = 6.06, Hc = 2.59;
+    for (const cx of [-19, -13, -7, -1]) {
+      for (const cy of [11, 18.5, 26, 33.5]) {
+        if (rnd() < 0.15) continue;
+        const stack = rnd() < 0.45 ? 2 : 1;
+        for (let k = 0; k < stack; k++) {
+          const mat = new THREE.MeshStandardMaterial({ color: colors[Math.floor(rnd() * colors.length)], roughness: 0.6, metalness: 0.3 });
+          const m = this.box(cx, cy, W, L, Hc, mat, { z0: k * Hc, collide: k === 0, kind: 'container' });
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, L - 0.4, Hc - 0.3),
+            new THREE.MeshStandardMaterial({ color: mat.color.clone().multiplyScalar(0.8), roughness: 0.7, wireframe: false }));
+          rib.position.copy(m.position);
+          this.scene.add(rib);
+        }
+      }
+    }
+  }
+
+  _parking() {
+    const M = this.mats;
+    const carColors = [0xd0d0d0, 0x202020, 0x8a1c1c, 0x1c3f8a, 0x6a6a6a, 0xe8e8e8, 0x2f5a3a];
+    for (const [row, rot] of [[-16, Math.PI / 2], [-34, -Math.PI / 2], [-25.5, Math.PI / 2]]) {
+      for (let i = 0; i < 11; i++) {
+        const x = -60 + i * 2.9;
+        this.plane(x - 1.45, row - 2.6, x - 1.35, row + 2.6, M.line, 0.008);
+        if (rnd() < 0.3) continue;
+        this._car(x, row, rot + (rnd() - 0.5) * 0.05, carColors[Math.floor(rnd() * carColors.length)]);
+      }
+    }
+  }
+
+  _car(x, y, rot, color) {
+    const body = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.6 });
+    const g = new THREE.Group();
+    const lower = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.8, 0.8), body);
+    lower.position.z = 0.65;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.6, 0.65), this.mats.glass);
+    cabin.position.set(-0.2, 0, 1.38);
+    g.add(lower, cabin);
+    for (const [wx, wy] of [[1.4, 0.85], [1.4, -0.85], [-1.4, 0.85], [-1.4, -0.85]]) {
+      const w = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.25, 12), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+      w.position.set(wx, wy, 0.33);
+      g.add(w);
+    }
+    g.position.set(x, y, 0);
+    g.rotation.z = rot;
+    g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.scene.add(g);
+    this.obstacles.push({ cx: x, cy: y, hx: 2.2, hy: 0.9, rot, z0: 0, z1: 1.7, occlude: true, collide: true, kind: 'car' });
+    this.detectables.push({ obj: g, cls: 'car', size: [4.4, 1.8, 1.7], label: 'car' });
+  }
+
+  _tanks() {
+    const M = this.mats;
+    for (const [x, y] of [[-17, -22], [-10, -22]]) {
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 6, 24), M.tank);
+      t.rotation.x = Math.PI / 2;
+      t.position.set(x, y, 3);
+      t.castShadow = true;
+      this.scene.add(t);
+      this.obstacles.push({ cx: x, cy: y, hx: 2.2, hy: 2.2, rot: 0, z0: 0, z1: 6, occlude: true, collide: true, kind: 'tank' });
+    }
+    this.box(-6, -28, 3, 1.6, 2, M.metal, { kind: 'generator' });
+    this.box(-13.5, -29.5, 16, 0.4, 0.8, M.wallWh, { kind: 'wall' });
+  }
+
+  _park() {
+    const M = this.mats;
+    const trunkG = new THREE.CylinderGeometry(0.18, 0.25, 2.4, 7);
+    const leafG = new THREE.IcosahedronGeometry(1.6, 1);
+    const bushG = new THREE.IcosahedronGeometry(0.75, 1);
+    this.trees = [];
+    const tree = (x, y, s = 1) => {
+      const tr = new THREE.Mesh(trunkG, M.trunk);
+      tr.rotation.x = Math.PI / 2; tr.position.set(x, y, 1.2 * s); tr.scale.setScalar(s);
+      const lf = new THREE.Mesh(leafG, M.leaf);
+      lf.position.set(x, y, 3.2 * s); lf.scale.set(s, s, s * 1.15);
+      tr.castShadow = lf.castShadow = true;
+      this.scene.add(tr, lf);
+      this.obstacles.push({ cx: x, cy: y, hx: 0.3, hy: 0.3, rot: 0, z0: 0, z1: 2.2, occlude: true, collide: true, kind: 'tree' });
+      this.obstacles.push({ cx: x, cy: y, hx: 1.3 * s, hy: 1.3 * s, rot: 0, z0: 2.2 * s, z1: 4.6 * s, occlude: true, collide: false, kind: 'canopy' });
+    };
+    const bush = (x, y) => {
+      const b = new THREE.Mesh(bushG, M.bush);
+      b.position.set(x, y, 0.5); b.scale.set(1.3, 1.0, 0.85);
+      b.castShadow = true;
+      this.scene.add(b);
+      this.obstacles.push({ cx: x, cy: y, hx: 0.85, hy: 0.65, rot: 0, z0: 0, z1: 1.1, occlude: true, collide: true, kind: 'bush' });
+    };
+    for (let i = 0; i < 38; i++) {
+      const x = 21 + rnd() * 45, y = -41 + rnd() * 27;
+      if (Math.abs(y + 27) < 1.6) continue; // 산책로
+      tree(x, y, 0.85 + rnd() * 0.4);
+    }
+    for (let i = 0; i < 26; i++) {
+      const x = 21 + rnd() * 45, y = -41 + rnd() * 27;
+      if (Math.abs(y + 27) < 1.8) continue;
+      bush(x, y);
+    }
+    this.plane(18, -28.2, 68, -25.8, new THREE.MeshStandardMaterial({ color: 0xb8a27a, roughness: 1 }), 0.009);
+    for (const x of [28, 40, 52]) {
+      this.box(x, -29, 1.8, 0.5, 0.45, M.pallet, { kind: 'bench', occlude: false });
+    }
+    // 외곽 수목
+    for (let x = -66; x <= 66; x += 7) { tree(x, 47.5 + rnd(), 1.1); }
+    for (let y = -40; y <= 40; y += 8) { tree(-73 + rnd(), y, 1.1); tree(73 + rnd(), y, 1.1); }
+  }
+
+  _gateHouse() {
+    const M = this.mats;
+    this.box(9, -41, 4, 3.4, 3, M.wallWh, { kind: 'building' });
+    this.box(9, -41, 4.6, 4, 0.25, M.wallBlue, { z0: 3, collide: false, kind: 'building' });
+    this.box(9, -42.75, 2.6, 0.05, 1.2, M.glass, { z0: 1.2, collide: false, occlude: false, kind: 'window' });
+  }
+
+  _lampPosts() {
+    const pts = [[-50, -9], [-30, -9], [-10, -9], [10, -9], [30, -9], [50, -9], [-5, -30], [5, -20], [33, -1], [-20, 4]];
+    const poleG = new THREE.CylinderGeometry(0.08, 0.1, 6, 8);
+    for (const [x, y] of pts) {
+      const p = new THREE.Mesh(poleG, this.mats.post);
+      p.rotation.x = Math.PI / 2; p.position.set(x, y, 3);
+      this.scene.add(p);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.25, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe6b0, emissiveIntensity: 0 }));
+      head.position.set(x, y, 6);
+      this.scene.add(head);
+      this.windowMats.push(head.material);
+      this.obstacles.push({ cx: x, cy: y, hx: 0.15, hy: 0.15, rot: 0, z0: 0, z1: 6, occlude: false, collide: true, kind: 'pole' });
+      this.lamps.push({ x, y });
+    }
+    this.lampLights = [];
+    for (let i = 0; i < 6; i++) {
+      const l = new THREE.PointLight(0xffd9a0, 0, 22, 1.6);
+      l.position.set(0, 0, 5.8);
+      this.scene.add(l);
+      this.lampLights.push(l);
+    }
+  }
+
+  _dock() {
+    const d = this.dock;
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.0, 0.04), this.mats.dock);
+    pad.position.set(d.x, d.y, 0.02);
+    pad.receiveShadow = true;
+    this.scene.add(pad);
+    this.box(d.x + 0.95, d.y, 0.3, 1.0, 0.9, this.mats.metal, { kind: 'dock' });
+    const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#1d8f5a'; g.fillRect(0, 0, 256, 64);
+    g.fillStyle = '#fff'; g.font = 'bold 36px sans-serif'; g.fillText('CHARGE', 52, 46);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.27), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) }));
+    sign.position.set(d.x + 0.79, d.y, 0.7);
+    sign.rotation.set(Math.PI / 2, -Math.PI / 2, 0);
+    this.scene.add(sign);
+  }
+
+  // ---------------------------------------------------------------- lights
+  _lights() {
+    const s = this.scene;
+    this.hemi = new THREE.HemisphereLight(0xcfe6ff, 0x5a6048, 1.0);
+    s.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -30; sc.right = 30; sc.top = 30; sc.bottom = -30; sc.near = 1; sc.far = 120;
+    this.sun.shadow.bias = -0.0005;
+    this.sunOffset = new THREE.Vector3(-30, -20, 50);
+    s.add(this.sun, this.sun.target);
+    s.fog = new THREE.Fog(0xbfd4e6, 60, 220);
+    s.background = new THREE.Color(0xbfd4e6);
+    this.setNight(false);
+  }
+
+  setNight(night) {
+    this.night = night;
+    const s = this.scene;
+    this.hemi.intensity = night ? 0.12 : 1.0;
+    this.hemi.color.set(night ? 0x5070a0 : 0xcfe6ff);
+    this.sun.intensity = night ? 0.15 : 2.2;
+    this.sun.color.set(night ? 0x8fa8ff : 0xffffff);
+    s.fog.color.set(night ? 0x0a0f1a : 0xbfd4e6);
+    s.fog.near = night ? 20 : 60; s.fog.far = night ? 90 : 220;
+    s.background.set(night ? 0x070b14 : 0xbfd4e6);
+    for (const m of this.windowMats) m.emissiveIntensity = night ? 1.2 : 0;
+    for (const l of this.indoorLights) l.intensity = night ? 60 : 12;
+  }
+
+  /** 그림자 카메라/가로등 라이트를 로봇 주변으로 이동 */
+  follow(x, y) {
+    this.sun.position.set(x + this.sunOffset.x, y + this.sunOffset.y, this.sunOffset.z);
+    this.sun.target.position.set(x, y, 0);
+    const near = this.lamps.map((l) => ({ ...l, d: (l.x - x) ** 2 + (l.y - y) ** 2 })).sort((a, b) => a.d - b.d);
+    this.lampLights.forEach((L, i) => {
+      const p = near[i];
+      L.position.set(p.x, p.y, 5.8);
+      L.intensity = this.night ? 120 : 0;
+    });
+    const z = this.zones.warehouse;
+    this.roof.visible = !(x > z.x0 - 2 && x < z.x1 + 2 && y > z.y0 - 2 && y < z.y1 + 2);
+  }
+
+  /** 밝기 계수 0~1 (탐지 신뢰도에 사용) */
+  lightAt(x, y, camPos, camDir) {
+    if (!this.night) return 1;
+    let L = 0.25;
+    for (const l of this.lamps) {
+      const d = Math.hypot(l.x - x, l.y - y);
+      if (d < 14) L = Math.max(L, 0.9 - d * 0.04);
+    }
+    const z = this.zones.warehouse;
+    if (x > z.x0 && x < z.x1 && y > z.y0 && y < z.y1) L = Math.max(L, 0.8);
+    if (camPos && camDir) { // 헤드라이트 원뿔
+      const v = new THREE.Vector3(x - camPos.x, y - camPos.y, 0);
+      const d = v.length();
+      const cos = v.normalize().dot(new THREE.Vector3(camDir.x, camDir.y, 0).normalize());
+      if (d < 22 && cos > 0.8) L = Math.max(L, 1 - d * 0.025);
+    }
+    return Math.min(1, L);
+  }
+
+  // ---------------------------------------------------------------- queries
+  inZone(name, x, y, m = 0) {
+    const z = this.zones[name];
+    return x > z.x0 + m && x < z.x1 - m && y > z.y0 + m && y < z.y1 - m;
+  }
+
+  zoneAt(x, y) {
+    for (const k of ['warehouse', 'office', 'containers', 'parking', 'tanks', 'park', 'gate']) {
+      if (this.inZone(k, x, y)) return this.zones[k].name;
+    }
+    return this.inZone('site', x, y) ? '단지 내 도로' : '단지 외부';
+  }
+
+  /** 원(로봇) vs OBB 충돌 해소 */
+  resolveCircle(x, y, r) {
+    let hit = false;
+    for (let iter = 0; iter < 3; iter++) {
+      let moved = false;
+      for (const o of this.obstacles) {
+        if (!o.collide) continue;
+        const ext = Math.max(o.hx, o.hy) + r;
+        if (Math.abs(x - o.cx) > ext || Math.abs(y - o.cy) > ext) continue;
+        const c = Math.cos(-o.rot), s = Math.sin(-o.rot);
+        const lx = (x - o.cx) * c - (y - o.cy) * s;
+        const ly = (x - o.cx) * s + (y - o.cy) * c;
+        const px = Math.max(-o.hx, Math.min(o.hx, lx));
+        const py = Math.max(-o.hy, Math.min(o.hy, ly));
+        let dx = lx - px, dy = ly - py;
+        let d = Math.hypot(dx, dy);
+        if (d >= r) continue;
+        if (d < 1e-6) { // 중심이 박스 내부
+          const ox = o.hx - Math.abs(lx), oy = o.hy - Math.abs(ly);
+          if (ox < oy) { dx = Math.sign(lx) || 1; dy = 0; d = -ox; } else { dx = 0; dy = Math.sign(ly) || 1; d = -oy; }
+          const push = r - d;
+          const nlx = lx + dx * push, nly = ly + dy * push;
+          x = o.cx + nlx * Math.cos(o.rot) - nly * Math.sin(o.rot);
+          y = o.cy + nlx * Math.sin(o.rot) + nly * Math.cos(o.rot);
+        } else {
+          const push = (r - d) / d;
+          const nlx = lx + dx * push, nly = ly + dy * push;
+          x = o.cx + nlx * Math.cos(o.rot) - nly * Math.sin(o.rot);
+          y = o.cy + nlx * Math.sin(o.rot) + nly * Math.cos(o.rot);
+        }
+        hit = moved = true;
+      }
+      if (!moved) break;
+    }
+    const b = this.bounds;
+    const nx = Math.max(b.x0 + r, Math.min(b.x1 - r, x));
+    const ny = Math.max(b.y0 + r, Math.min(b.y1 - r, y));
+    if (nx !== x || ny !== y) hit = true;
+    return { x: nx, y: ny, hit };
+  }
+
+  /** 3D 선분이 가림 장애물에 막히는지 */
+  segmentBlocked(a, b, ignore) {
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    for (const o of this.obstacles) {
+      if (!o.occlude || o === ignore) continue;
+      const ext = Math.max(o.hx, o.hy);
+      if (Math.max(a.x, b.x) < o.cx - ext || Math.min(a.x, b.x) > o.cx + ext
+        || Math.max(a.y, b.y) < o.cy - ext || Math.min(a.y, b.y) > o.cy + ext) continue;
+      const c = Math.cos(-o.rot), s = Math.sin(-o.rot);
+      const ox = (a.x - o.cx) * c - (a.y - o.cy) * s;
+      const oy = (a.x - o.cx) * s + (a.y - o.cy) * c;
+      const vx = dx * c - dy * s, vy = dx * s + dy * c;
+      let t0 = 0, t1 = 1;
+      const slab = (p, v, lo, hi) => {
+        if (Math.abs(v) < 1e-9) return p >= lo && p <= hi;
+        let ta = (lo - p) / v, tb = (hi - p) / v;
+        if (ta > tb) [ta, tb] = [tb, ta];
+        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+        return t0 <= t1;
+      };
+      if (slab(ox, vx, -o.hx, o.hx) && slab(oy, vy, -o.hy, o.hy) && slab(a.z, dz, o.z0, o.z1)) {
+        if (t1 > 0.0 && t0 < 0.999) return true;
+      }
+    }
+    return false;
+  }
+
+  /** 수평 레이 거리 (장애물 센서용) */
+  rayDistance(x, y, ang, maxD = 10, z = 0.3) {
+    const a = { x, y, z };
+    let lo = 0, hi = maxD;
+    const b = { x: x + Math.cos(ang) * maxD, y: y + Math.sin(ang) * maxD, z };
+    if (!this.segmentBlocked(a, b)) return maxD;
+    for (let i = 0; i < 12; i++) {
+      const m = (lo + hi) / 2;
+      const p = { x: x + Math.cos(ang) * m, y: y + Math.sin(ang) * m, z };
+      if (this.segmentBlocked(a, p)) hi = m; else lo = m;
+    }
+    return lo;
+  }
+
+  // ---------------------------------------------------------------- nav grid
+  buildNavGrid(res, inflate) {
+    const b = this.bounds;
+    const W = Math.ceil((b.x1 - b.x0) / res), H = Math.ceil((b.y1 - b.y0) / res);
+    const grid = new Uint8Array(W * H);
+    for (const o of this.obstacles) {
+      if (!o.collide) continue;
+      const ext = Math.hypot(o.hx, o.hy) + inflate;
+      const i0 = Math.max(0, Math.floor((o.cx - ext - b.x0) / res)), i1 = Math.min(W - 1, Math.ceil((o.cx + ext - b.x0) / res));
+      const j0 = Math.max(0, Math.floor((o.cy - ext - b.y0) / res)), j1 = Math.min(H - 1, Math.ceil((o.cy + ext - b.y0) / res));
+      const c = Math.cos(-o.rot), s = Math.sin(-o.rot);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const x = b.x0 + (i + 0.5) * res - o.cx, y = b.y0 + (j + 0.5) * res - o.cy;
+        const lx = x * c - y * s, ly = x * s + y * c;
+        const dx = Math.max(0, Math.abs(lx) - o.hx), dy = Math.max(0, Math.abs(ly) - o.hy);
+        if (dx * dx + dy * dy < inflate * inflate) grid[j * W + i] = 1;
+      }
+    }
+    for (let i = 0; i < W; i++) { grid[i] = 1; grid[(H - 1) * W + i] = 1; }
+    for (let j = 0; j < H; j++) { grid[j * W] = 1; grid[j * W + W - 1] = 1; }
+    this.nav = { res, W, H, grid, x0: b.x0, y0: b.y0 };
+  }
+
+  isFree(x, y) {
+    const n = this.nav;
+    const i = Math.floor((x - n.x0) / n.res), j = Math.floor((y - n.y0) / n.res);
+    if (i < 0 || j < 0 || i >= n.W || j >= n.H) return false;
+    return n.grid[j * n.W + i] === 0;
+  }
+
+  randomFreePoint(zoneName, margin = 1) {
+    const z = this.zones[zoneName];
+    for (let k = 0; k < 400; k++) {
+      const x = z.x0 + margin + Math.random() * (z.x1 - z.x0 - 2 * margin);
+      const y = z.y0 + margin + Math.random() * (z.y1 - z.y0 - 2 * margin);
+      if (this.isFree(x, y)) return { x, y };
+    }
+    return { x: (z.x0 + z.x1) / 2, y: (z.y0 + z.y1) / 2 };
+  }
+}

@@ -1,1 +1,126 @@
-# go2-sim
+# PiDog Web Simulator
+
+브라우저에서 도는 4족 로봇 3D 시뮬레이터. 로봇 형상과 기구학은 Unitree Go2 공개 모델(unitree_mujoco, BSD-3)을 사용합니다.
+클라이언트는 실기와 같은 `unitree_sdk2py` 코드(SportClient / VideoClient / MotionSwitcherClient, `rt/sportmodestate`, `rt/lowstate`, `rt/lowcmd`)를 쓰고, **설정(`--target sim|real`)만 바꾸면 실기로 갑니다.**
+
+```
+ [unitree_sdk2py 클라이언트] ──DDS(domain 1, lo)──▶ [bridge/pidog_sim_bridge.py] ──WebSocket──▶ [웹 시뮬레이터]
+ [unitree_sdk2py 클라이언트] ──DDS(domain 0, eth)──▶ [실기]           ← 같은 코드, 설정만 변경
+```
+
+브라우저는 DDS(UDP 멀티캐스트)를 직접 쓸 수 없기 때문에 SDK 연동에는 로컬 브리지가 필요합니다. 브리지 없이 웹만 열어도 시나리오/자율 행동/수동 조종은 그대로 동작합니다.
+
+## 바로 실행
+
+### 1) 웹만 (GitHub Pages 또는 정적 서버)
+
+```bash
+cd web && python3 -m http.server 8000
+```
+
+`http://localhost:8000` 접속. GitHub Pages 배포는 `.github/workflows/pages.yml` 이 `web/` 을 올립니다 (저장소 Settings → Pages → Source 를 **GitHub Actions** 로 설정 필요, `main` 푸시 시 배포).
+
+### 2) SDK 연동 (브리지)
+
+Python 3.10 에서 테스트했습니다. (3.13 은 `cyclonedds==0.10.2` 휠이 없어 빌드 실패 확인)
+
+```bash
+git clone https://github.com/unitreerobotics/unitree_sdk2_python
+pip install -e unitree_sdk2_python
+pip install -r bridge/requirements.txt
+```
+
+```bash
+python bridge/pidog_sim_bridge.py
+```
+
+브라우저에서 `http://localhost:8000/?bridge=ws://localhost:8765` 접속 (브리지가 `web/` 도 같이 서빙, localhost 접속 시 자동 연결).
+GitHub Pages(https) 페이지에서 `ws://localhost:8765` 로 붙이는 것도 Chrome/Firefox 는 허용하지만, 브라우저 정책(로컬 네트워크 접근 권한 프롬프트, Safari 차단 등)에 따라 막힐 수 있어 로컬 서빙을 권장합니다.
+
+### 3) 클라이언트 예제
+
+```bash
+cd examples
+python 01_sport_basic.py                      # StandUp → Move → StopMove → Hello → StandDown
+python 02_patrol_client.py --size 3 --laps 1  # rt/sportmodestate 오도메트리로 사각 순찰
+python 03_camera_capture.py --count 3         # VideoClient.GetImageSample → JPEG 저장
+python 04_detect_openvino.py --model yolov8n.onnx   # OpenVINO YOLOv8 사람 탐지 → StopMove + Hello
+```
+
+실기로 전환:
+
+```bash
+python 01_sport_basic.py --target real --iface enp3s0
+```
+
+`examples/robot_config.py` 의 `TARGETS` 에서 domain/인터페이스를 관리합니다 (sim: domain 1 / `lo`, real: domain 0 / 로봇과 연결된 NIC). 실기 모드는 실행 전 안전 확인을 묻습니다.
+
+## 시뮬레이터 기능
+
+| 항목 | 내용 |
+|---|---|
+| 월드 | 약 150 × 120 m 산업단지: 물류창고(랙 10열, 하역장), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스·정문, 충전 스테이션. 주/야간(가로등, 헤드라이트, 창문 조명) |
+| 시나리오 | 야간 보안 순찰(침입자 무작위 출현 → 탐지·접근·경고·확보), 물류창고 이상 점검(화재/누유/낙하물, 작업자는 인가 인원), 공원 실종자 수색, 자유 주행 |
+| 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(WASD), SDK 외부 제어 |
+| 카메라 | 전방 카메라 PiP + 탐지 박스, `GetImageSample` 로 640×360 JPEG 제공 |
+| 탐지 | 웹 내장 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영). 실제 신경망 탐지는 클라이언트에서 카메라 프레임으로 수행 (예제 04) |
+
+내장 자율 행동도 `robot.sport(API_ID, param)` 만으로 로봇을 움직입니다. 즉 SportClient 를 쓰는 클라이언트와 같은 명령 경로입니다. SDK 명령이 들어오면 자동으로 "SDK 외부 제어" 모드로 바뀌어 내장 행동과 충돌하지 않습니다.
+
+## 브리지가 제공하는 DDS 인터페이스
+
+| 종류 | 이름 | 비고 |
+|---|---|---|
+| RPC | `sport` (rt/api/sport/request·response) | `sport_api.py` 의 API ID 전부 등록. 플립/점프/물구나무 등은 `3203`(API_NOT_IMPL) 반환 |
+| RPC | `videohub` | `GetImageSample` (1001) → JPEG 바이너리 |
+| RPC | `motion_switcher` | CheckMode / SelectMode / ReleaseMode |
+| PUB | `rt/sportmodestate`, `rt/lf/sportmodestate` | 기본 50 Hz / 10 Hz (`--rate`, `--lf-rate`) |
+| PUB | `rt/lowstate` | 모터 12개 q/dq/tau_est, IMU, foot_force, bms soc |
+| SUB | `rt/lowcmd` | ReleaseMode 상태에서만 반영, 관절 위치(q, kp>0)만 사용 |
+
+참고: `unitree_sdk2py` 의 `Server._RegistBinaryHandler` 는 내부 집합을 dict 로 초기화해 `.add()` 에서 예외가 납니다. 브리지에서 set 으로 교체해 사용합니다.
+
+## 실기와 다른 점 / 확인 필요
+
+- **물리 엔진 없음.** 몸체는 속도 명령을 적분하는 기구학 모델, 다리는 trot 보행 + IK. 미끄러짐·넘어짐·계단 없음. 토크(`tau_est`)와 `foot_force` 는 정적 추정치이며 단위는 실기와 다를 수 있음.
+- **SLAM 아님.** 내장 순찰/이동은 월드 형상에서 만든 기지(旣知) 점유 격자(0.5 m) + A*, 위치는 시뮬 정답 좌표. SDK 쪽 `position` 은 실기처럼 출발점 기준 오도메트리로 쓰면 됨.
+- `Move` 명령 유지 시간 1.0 s 후 정지(시뮬 설정값). 실기 동작은 펌웨어 확인 필요 — 예제는 20 Hz 로 계속 송신.
+- `StandUp` 뒤 `Move` 는 시뮬에서 자동으로 보행 전환. 실기에서는 `BalanceStand` 후 `Move` 권장.
+- `SportModeState.mode` 값 표(0 idle, 1 balanceStand, 3 locomotion, 5 lieDown, 6 jointLock, 7 damping, 8 recoveryStand, 10 sit)는 Unitree 문서 기준이며 펌웨어별 차이 확인 필요.
+- 전방 카메라 장착 위치·FOV(수평 90°)·해상도(640×360), 속도 한계, 상태 발행 주기는 근사/시뮬 값. 실기 사양 확인 필요.
+- 실기 유선 연결 시 PC IP 를 로봇과 같은 192.168.123.x 대역으로 고정 (정확한 IP 는 Unitree Go2 문서 확인).
+- 브라우저 탭이 백그라운드로 가면 시뮬 루프가 멈춥니다. SDK 테스트 중에는 창을 띄워 두세요.
+
+## 실기 미검증
+
+시뮬 환경에서 위 예제 4종과 MotionSwitcher/lowcmd 경로를 실제 `unitree_sdk2py` + CycloneDDS 로 검증했습니다. 실기 Go2 에서는 아직 실행하지 않았습니다.
+
+## 구조
+
+```
+web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 없음, three.js r170 동봉)
+  js/robot.js           기구학(FK/IK), trot 보행, Sport API 상태기계
+  js/world.js           월드, 충돌/가림 판정, 점유 격자
+  js/nav.js             A* + 경로 추종 (출력 = Move(vx, vy, vyaw))
+  js/perception.js      전방 카메라 렌더/JPEG, 시뮬 탐지기
+  js/behavior.js        자율 행동
+  js/scenarios.js       시나리오
+  js/agents.js          사람/이상 상황 객체
+  js/bridge.js          브리지 WebSocket 클라이언트
+bridge/pidog_sim_bridge.py   DDS ↔ WebSocket 브리지
+examples/               unitree_sdk2py 클라이언트 예제 (실기 동일 코드)
+tools/convert_meshes.py unitree_mujoco Go2 OBJ → GLB 변환
+```
+
+메시 재생성:
+
+```bash
+git clone https://github.com/unitreerobotics/unitree_mujoco
+python tools/convert_meshes.py unitree_mujoco/unitree_robots/go2/assets web/assets/pidog.glb
+```
+
+## 라이선스 고지
+
+- 로봇 메시·기구학 파라미터: unitree_mujoco (BSD-3-Clause, `web/assets/LICENSE-unitree_mujoco.txt`)
+- three.js r170 (MIT, `web/vendor/three/LICENSE`)
+- YOLOv8 가중치는 포함하지 않음 (AGPL-3.0)

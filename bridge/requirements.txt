@@ -1,0 +1,7 @@
+# Python 3.10 에서 테스트. (3.13 은 cyclonedds==0.10.2 휠이 없어 빌드 실패 확인)
+cyclonedds==0.10.2
+websockets>=12
+numpy
+opencv-python
+# unitree_sdk2py 는 PyPI 대신 공식 저장소에서 설치:
+#   git clone https://github.com/unitreerobotics/unitree_sdk2_python && pip install -e unitree_sdk2_python

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PiDog Web Simulator</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+</head>
+<body>
+<div id="app">
+  <main id="view">
+    <canvas id="c"></canvas>
+    <div id="topbar">
+      <span class="brand">PIDOG <b>WEB SIM</b></span>
+      <span id="scName" class="pill"></span>
+      <span class="grow"></span>
+      <div class="seg" id="camModes">
+        <button data-cam="follow" class="on">추적 시점</button>
+        <button data-cam="orbit">자유 시점</button>
+        <button data-cam="top">탑뷰</button>
+      </div>
+      <button id="btnHelp" class="ghost">도움말</button>
+    </div>
+    <div id="banner" class="hidden"></div>
+    <div id="pip">
+      <canvas id="pipOverlay"></canvas>
+      <div class="pip-label">FRONT CAMERA · <span id="detCount">0</span> det</div>
+    </div>
+    <div id="mapbox">
+      <canvas id="minimap" width="300" height="246"></canvas>
+      <label class="map-opt"><input type="checkbox" id="showTruth"> 정답 표시(디버그)</label>
+    </div>
+    <div id="help" class="hidden">
+      <h3>조작</h3>
+      <p><b>W/S</b> 전·후진 · <b>A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지 (키를 누르면 수동 모드로 전환)</p>
+      <p>미니맵 클릭 또는 3D 바닥 더블클릭: 해당 지점으로 이동 (A* 경로)</p>
+      <h3>SDK 연결</h3>
+      <p><code>python bridge/pidog_sim_bridge.py</code> 실행 후 오른쪽 패널에서 연결. 클라이언트는
+        <code>ChannelFactoryInitialize(1, "lo")</code> 로 실기와 같은 <code>SportClient</code>/<code>VideoClient</code> 사용.</p>
+      <p class="dim">탭이 백그라운드로 가면 브라우저가 시뮬 루프를 멈춥니다. SDK 테스트 중에는 창을 띄워 두세요.</p>
+      <button id="btnHelpClose">닫기</button>
+    </div>
+    <div id="loading">PiDog 모델 로딩 중...</div>
+  </main>
+
+  <aside id="panel">
+    <section>
+      <h2>시나리오</h2>
+      <div class="row">
+        <select id="scenario"></select>
+        <button id="btnStart" class="primary">시작 / 리셋</button>
+      </div>
+      <p id="scDesc" class="dim"></p>
+      <label class="chk"><input type="checkbox" id="night"> 야간</label>
+      <div id="objectives" class="kv"></div>
+    </section>
+
+    <section>
+      <h2>자율 모드 <small>(온보드 행동)</small></h2>
+      <div class="grid4" id="autoModes">
+        <button data-mode="idle">대기</button>
+        <button data-mode="patrol">순찰</button>
+        <button data-mode="dock">복귀·충전</button>
+        <button data-mode="manual">수동</button>
+        <button data-mode="sdk" class="wide">SDK 외부 제어</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="autoRespond" checked> 탐지 시 자동 대응 (추적/현장 확인)</label>
+      <div id="autoStatus" class="status-line"></div>
+    </section>
+
+    <section>
+      <h2>Sport API <small>(SportClient 와 동일 ID)</small></h2>
+      <div class="grid3" id="sportBtns">
+        <button data-api="StandUp">StandUp</button>
+        <button data-api="StandDown">StandDown</button>
+        <button data-api="BalanceStand">BalanceStand</button>
+        <button data-api="RecoveryStand">RecoveryStand</button>
+        <button data-api="StopMove">StopMove</button>
+        <button data-api="Damp" class="danger">Damp</button>
+        <button data-api="Sit">Sit</button>
+        <button data-api="RiseSit">RiseSit</button>
+        <button data-api="Hello">Hello</button>
+        <button data-api="Stretch">Stretch</button>
+        <button data-api="Dance1">Dance1</button>
+        <select id="speedLevel" title="SpeedLevel">
+          <option value="-1">Speed -1</option><option value="0" selected>Speed 0</option><option value="1">Speed 1</option>
+        </select>
+      </div>
+    </section>
+
+    <section>
+      <h2>상태 <small>(rt/sportmodestate)</small></h2>
+      <div class="kv" id="state"></div>
+      <div class="soc"><div id="socBar"></div><span id="socTxt"></span></div>
+    </section>
+
+    <section>
+      <h2>SDK 브리지 <small>(DDS ↔ WebSocket)</small></h2>
+      <div class="row">
+        <input id="bridgeUrl" value="ws://localhost:8765" spellcheck="false">
+        <button id="btnBridge">연결</button>
+      </div>
+      <div class="status-line"><span id="bridgeDot" class="dot off"></span><span id="bridgeStatus">연결 안 됨</span></div>
+    </section>
+
+    <section class="grow">
+      <h2>이벤트 로그 <button id="btnClearLog" class="ghost tiny">지우기</button></h2>
+      <div id="log"></div>
+    </section>
+  </aside>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
