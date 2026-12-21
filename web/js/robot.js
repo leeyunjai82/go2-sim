@@ -181,6 +181,7 @@ export class PiDog {
     const base = this.root;
     [['base_0', 'black'], ['base_1', 'black'], ['base_2', 'black'], ['base_3', 'white'], ['base_4', 'gray']]
       .forEach(([n, m]) => mesh(n, m, base));
+    this._addNameDecals(geo, base);
     const hipQuat = {
       FL: null, FR: [4.63268e-05, 1, 0, 0], RL: [4.63268e-05, 0, 1, 0],
       RR: [2.14617e-09, 4.63268e-05, 4.63268e-05, -1],
@@ -227,6 +228,35 @@ export class PiDog {
     this.headlight.target.position.set(3, 0, -0.6);
     base.add(this.headlight, this.headlight.target);
     this._syncVisual();
+  }
+
+  /** PiDog 명판: 원본 제품 글자를 지운 자리를 덮는 plate_L/R/F 메시(tools/convert_meshes.py)에 글자 텍스처 */
+  _addNameDecals(geo, base) {
+    const plate = (bg, w, h) => {
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const g = cv.getContext('2d');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, w, h);
+      g.font = `italic 800 ${Math.round(h * 0.62)}px "Segoe UI", Arial, sans-serif`;
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#f4f4f4';
+      g.fillText('PiDog', w * 0.47, h * 0.54);
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false; // glTF UV 규약 (v 아래쪽이 0)
+      tex.anisotropy = 4;
+      return tex;
+    };
+    const side = new THREE.MeshStandardMaterial({ map: plate('#abb0c5', 1024, 200), metalness: 0.3, roughness: 0.45 });
+    const front = new THREE.MeshStandardMaterial({ map: plate('#141414', 256, 96), metalness: 0.2, roughness: 0.6 });
+    for (const [n, m] of [['plate_L', side], ['plate_R', side], ['plate_F', front]]) {
+      if (!geo[n]) continue;
+      const me = new THREE.Mesh(geo[n], m);
+      me.castShadow = true;
+      me.receiveShadow = true;
+      base.add(me);
+    }
   }
 
   setHeadlight(on) { if (this.headlight) this.headlight.intensity = on ? 40 : 0; }
