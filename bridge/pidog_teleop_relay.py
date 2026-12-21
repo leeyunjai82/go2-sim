@@ -37,6 +37,8 @@ ALLOWED = {
     1015: "SpeedLevel", 1016: "Hello", 1017: "Stretch", 1020: "Content", 1022: "Dance1",
     1023: "Dance2", 1028: "Pose", 1029: "Scrape", 1036: "Heart",
 }
+LIMITS_SIM = {"max_vx": 2.0, "max_vy": 0.6, "max_wz": 2.0}
+LIMITS_REAL = {"max_vx": 0.6, "max_vy": 0.4, "max_wz": 1.0}
 ERR_NOT_ALLOWED = 3203  # RPC_ERR_SERVER_API_NOT_IMPL 과 같은 코드로 거부
 
 
@@ -142,15 +144,20 @@ def main():
     ap = argparse.ArgumentParser(description="PiDog 방향키 텔레옵 릴레이 (WebSocket -> DDS SportClient)")
     ap.add_argument("--ws-host", default="127.0.0.1")
     ap.add_argument("--ws-port", type=int, default=8766)
-    ap.add_argument("--max-vx", type=float, default=0.6, help="전후 속도 상한 m/s")
-    ap.add_argument("--max-vy", type=float, default=0.4, help="좌우 속도 상한 m/s")
-    ap.add_argument("--max-wz", type=float, default=1.0, help="회전 속도 상한 rad/s")
+    ap.add_argument("--max-vx", type=float, help="전후 속도 상한 m/s (기본: 시뮬 2.0 / 실기 0.6)")
+    ap.add_argument("--max-vy", type=float, help="좌우 속도 상한 m/s (기본: 시뮬 0.6 / 실기 0.4)")
+    ap.add_argument("--max-wz", type=float, help="회전 속도 상한 rad/s (기본: 시뮬 2.0 / 실기 1.0)")
     ap.add_argument("--deadman", type=float, default=0.5, help="Move 미수신 시 정지까지 초")
     ap.add_argument("--rpc-timeout", type=float, default=10.0)
     own, _ = ap.parse_known_args()
     cfg = init("PiDog 방향키 텔레옵 릴레이")   # --target/--iface/--domain/--yes 처리 + DDS 초기화
     for k, v in vars(own).items():
         setattr(cfg, k, v)
+    # 속도 상한 기본값: 실기는 보수적으로 (실기 권장 범위는 확인 필요)
+    defaults = LIMITS_REAL if cfg.target == "real" else LIMITS_SIM
+    for k, v in defaults.items():
+        if getattr(cfg, k) is None:
+            setattr(cfg, k, v)
     relay = Relay(cfg)
     try:
         asyncio.run(main_async(relay, cfg.ws_host, cfg.ws_port))

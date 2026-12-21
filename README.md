@@ -70,7 +70,7 @@ python bridge/pidog_teleop_relay.py                                # 시뮬 (pid
 python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 ```
 
-릴레이 안전 장치: 속도 상한(`--max-vx 0.6 --max-vy 0.4 --max-wz 1.0`), 데드맨(Move 가 0.5 s 끊기면 StopMove), 웹 연결 끊김 시 StopMove, 플립/점프 등 위험 API 거부(3203). 실기 연결 중에는 패널에 "실기 제어 중" 이 빨간색으로 표시됩니다. 실기에서는 `기립`(StandUp → BalanceStand) 후 이동하세요.
+릴레이 안전 장치: 속도 상한(기본 시뮬 vx 2.0 / vy 0.6 / wz 2.0, 실기 vx 0.6 / vy 0.4 / wz 1.0, `--max-vx` 등으로 변경), 데드맨(Move 가 0.5 s 끊기면 StopMove), 웹 연결 끊김 시 StopMove, 플립/점프 등 위험 API 거부(3203). 실기 연결 중에는 패널에 "실기 제어 중" 이 빨간색으로 표시됩니다. 실기에서는 `기립`(StandUp → BalanceStand) 후 이동하세요.
 
 ## 시뮬레이터 기능
 
@@ -103,7 +103,7 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 - **물리 엔진 없음.** 몸체는 속도 명령을 적분하는 기구학 모델, 다리는 trot 보행 + IK. 미끄러짐·넘어짐·계단 없음. 토크(`tau_est`)와 `foot_force` 는 정적 추정치이며 단위는 실기와 다를 수 있음.
 - **SLAM 아님.** 내장 순찰/이동은 월드 형상에서 만든 기지(旣知) 점유 격자(0.5 m) + A*, 위치는 시뮬 정답 좌표. SDK 쪽 `position` 은 실기처럼 출발점 기준 오도메트리로 쓰면 됨.
 - `Move` 명령 유지 시간 1.0 s 후 정지(시뮬 설정값). 실기 동작은 펌웨어 확인 필요 — 예제와 방향키는 20 Hz 로 계속 송신.
-- 방향키 기본 속도(전진 0.5, 후진 0.3, 게걸음 0.3 m/s, 회전 0.8 rad/s, Shift ×2)와 릴레이 상한은 임의로 정한 보수적 값이며 실기 권장 범위 확인 필요.
+- 시뮬 속도: 방향키 전진 1.2 m/s(Shift 1.9), 순찰 1.5 m/s, 추적 2.6 m/s, SpeedLevel 0/1 상한 2.0/3.0 m/s. 실기 최고 속도와 권장 범위는 확인 필요. 실기 릴레이 상한(0.6 m/s)은 첫 시험용 보수값.
 - `StandUp` 뒤 `Move` 는 시뮬에서 자동으로 보행 전환. 실기에서는 `BalanceStand` 후 `Move` 권장.
 - `SportModeState.mode` 값 표(0 idle, 1 balanceStand, 3 locomotion, 5 lieDown, 6 jointLock, 7 damping, 8 recoveryStand, 10 sit)는 Unitree 문서 기준이며 펌웨어별 차이 확인 필요.
 - 전방 카메라 장착 위치·FOV(수평 90°)·해상도(640×360), 속도 한계, 상태 발행 주기는 근사/시뮬 값. 실기 사양 확인 필요.

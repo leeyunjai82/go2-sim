@@ -119,7 +119,7 @@ export class PathFollower {
     this.path = null;
     this.idx = 1;
     this.goal = null;
-    this.vmax = 0.9;
+    this.vmax = 1.5;
     this.blockedT = 0;
     this.status = 'idle';
   }
@@ -140,7 +140,7 @@ export class PathFollower {
     const p = robot.pos;
     this.idx = Math.min(this.idx, this.path.length - 1);
     // 현재 세그먼트 진행
-    while (this.idx < this.path.length - 1 && Math.hypot(this.path[this.idx].x - p.x, this.path[this.idx].y - p.y) < 0.8) this.idx++;
+    while (this.idx < this.path.length - 1 && Math.hypot(this.path[this.idx].x - p.x, this.path[this.idx].y - p.y) < Math.max(0.8, 0.3 + 0.45 * this.vmax)) this.idx++;
     const tgt = this.path[this.idx];
     const last = this.idx === this.path.length - 1;
     const dist = Math.hypot(tgt.x - p.x, tgt.y - p.y);
@@ -154,7 +154,7 @@ export class PathFollower {
       return { vx: 0, vy: 0, wz: 0, done: true };
     }
     const e = wrapPi(Math.atan2(tgt.y - p.y, tgt.x - p.x) - robot.yaw);
-    const wz = clamp(2.2 * e, -1.4, 1.4);
+    const wz = clamp(2.2 * e, -2.0, 2.0);
     let vx = Math.abs(e) > 0.9 ? 0 : this.vmax * Math.cos(e) ** 2;
     if (last) vx = Math.min(vx, 0.25 + dist * 0.6);
     // 정체 감지 -> 재계획

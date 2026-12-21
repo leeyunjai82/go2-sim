@@ -557,8 +557,9 @@ export class PiDog {
     this.eulerCur.y += (ey - this.eulerCur.y) * ke;
     this.bodyH += (STAND_HEIGHT - this.bodyH) * (1 - Math.exp(-dt * 4));
 
-    // 보행 위상
-    const T = this.gaitPeriod;
+    // 보행 위상: 빠를수록 주기를 줄여 보폭이 다리 가동 범위를 넘지 않게 함 (1 m/s 이상에서 최대 35% 단축)
+    const spd = Math.hypot(this.vel.vx, this.vel.vy);
+    const T = this.gaitPeriod * clamp(1.15 - 0.15 * spd, 0.65, 1);
     const nominalW = (i, px, py, yaw, out) => {
       const nb = nominalFoot(LEGS[i], out);
       const vxp = this.vel.vx - this.vel.wz * nb.y;

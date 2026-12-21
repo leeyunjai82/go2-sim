@@ -64,7 +64,7 @@ export class Autonomy {
     this.mode = mode;
     this.follow.clear();
     this.scan = null;
-    this.follow.vmax = mode === 'track' ? 1.7 : 0.9;
+    this.follow.vmax = mode === 'track' ? 2.6 : 1.5;
     if (r.standing) { this.call('StopMove'); }
     if (mode === 'patrol') {
       this.route = opts.route || this.route;

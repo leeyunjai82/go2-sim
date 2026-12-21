@@ -6,7 +6,7 @@
 import { SPORT_ID } from './robot.js';
 
 const HZ = 20;
-const SPEED = { vx: 0.5, vxBack: 0.3, vy: 0.3, wz: 0.8, boost: 2.0 };
+const SPEED = { vx: 1.2, vxBack: 0.6, vy: 0.5, wz: 1.2, boost: 1.6 };  // Shift: 전진 1.9 m/s
 const KEYMAP = {
   ArrowUp: 'fwd', KeyW: 'fwd', ArrowDown: 'back', KeyS: 'back',
   ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
