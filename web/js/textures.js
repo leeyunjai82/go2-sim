@@ -1,11 +1,12 @@
 // 외부 이미지 텍스처(선택): web/assets/textures/<이름>.jpg|.png 가 있으면 적용, 없으면 코드 생성 텍스처 유지.
 // 목록과 이미지 규격은 docs/asset_prompts.md 참고.
 import * as THREE from 'three';
+import { GFX } from './gfx.js';
 
 const BASE = 'assets/textures/';
 const loader = new THREE.TextureLoader();
 const cache = new Map();
-const ALPHA = new Set(['fire', 'spill', 'fence']); // 투명 배경 PNG 우선
+const ALPHA = new Set(['fire', 'spill', 'fence', 'leaves']); // 투명 배경 PNG 우선
 
 /** 이름 -> 설명 (docs/asset_prompts.md 와 동일한 목록) */
 export const TEXTURE_FILES = {
@@ -37,7 +38,18 @@ export const TEXTURE_FILES = {
   sign_exit: '비상구 표지',
   sign_office: '사무동 간판',
   sign_gate: '경비실 표지',
+  // 아래는 tools/make_textures.py 가 만든 파일 (CC0 재질 가공)
+  road: '도로 아스팔트 (반복, 5 m 타일)',
+  gravel: '공원 산책로 자갈 (반복, 2.5 m 타일)',
+  dirt: '험지 흙바닥 (반복, 2 m 타일)',
+  wood: '지형 코스 나무 판자 (반복, 2 m 타일)',
+  bark: '나무껍질 (반복)',
+  leaves: '잎 뭉치 (투명 배경 PNG)',
+  lawn: '잔디 (반복, 2.5 m 타일. 없으면 grass/park)',
+  floor: '창고 바닥 콘크리트 (반복, 4 m 타일. 없으면 concrete)',
+  sky_photo: '낮 하늘 사진 파노라마 (없으면 sky_day)',
 };
+// <이름>_n.jpg = 요철(normal map), office_r.jpg = 사무동 유리창 거칠기. 화질 '높음' 에서만 내려받는다.
 
 /**
  * 텍스처를 비동기로 불러온다. .jpg -> .png 순서로 시도 (fire/spill 은 .png 먼저), 둘 다 없으면 onMissing 호출.
@@ -49,7 +61,7 @@ export function loadTexture(name, { srgb = true } = {}) {
       const done = (t) => {
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
         t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-        t.anisotropy = 4;
+        t.anisotropy = GFX.anisotropy;
         resolve(t);
       };
       const [e1, e2] = ALPHA.has(name) ? ['.png', '.jpg'] : ['.jpg', '.png'];
@@ -63,11 +75,12 @@ export function loadTexture(name, { srgb = true } = {}) {
 /**
  * 재질의 map(또는 emissiveMap 등)을 외부 텍스처로 교체.
  * keepColor=false 이면 재질 색을 흰색으로 바꿔 이미지 색을 그대로 보이게 한다.
+ * normal=세기 이면 <이름>_n 요철 맵도 같은 반복으로 적용 (화질 '높음' 에서만).
  * keepRepeat=true 이면 기존 map 의 repeat 값을 이어받는다 (바닥 plane 용).
  */
-export function applyTexture(mat, name, { prop = 'map', keepColor = false, keepRepeat = false, onLoad, onMissing } = {}) {
+export function applyTexture(mat, name, { prop = 'map', keepColor = false, keepRepeat = false, normal = 0, onLoad, onMissing } = {}) {
   const mats = Array.isArray(mat) ? mat : [mat];
-  return loadTexture(name, { srgb: prop !== 'roughnessMap' }).then((tex) => {
+  return loadTexture(name, { srgb: prop === 'map' || prop === 'emissiveMap' }).then((tex) => {
     if (!tex) { onMissing?.(); return null; }
     for (const m of mats) {
       let t = tex;
@@ -77,8 +90,22 @@ export function applyTexture(mat, name, { prop = 'map', keepColor = false, keepR
       if (prop === 'map' && !keepColor) m.color.set(0xffffff);
       m.needsUpdate = true;
     }
+    if (normal && GFX.normals) mats.forEach((m) => applyNormal(m, name, normal));
     onLoad?.(tex);
     return tex;
+  });
+}
+
+/** 요철 맵 <이름>_n 적용. map 의 반복 값을 그대로 따른다 */
+export function applyNormal(m, name, scale = 1) {
+  if (!GFX.normals) return;
+  loadTexture(`${name}_n`, { srgb: false }).then((tex) => {
+    if (!tex) return;
+    let t = tex;
+    if (m.map && (m.map.repeat.x !== 1 || m.map.repeat.y !== 1)) { t = tex.clone(); t.repeat.copy(m.map.repeat); t.needsUpdate = true; }
+    m.normalMap = t;
+    m.normalScale.set(scale, scale);
+    m.needsUpdate = true;
   });
 }
 
@@ -100,4 +127,57 @@ export function boxWorldUV(geom, tile) {
   }
   uv.needsUpdate = true;
   return geom;
+}
+
+/**
+ * 이미 월드 좌표에 놓인 지오메트리의 UV 를 월드 좌표 기준으로 계산 (uv 가 없으면 새로 만듦).
+ * 면 방향은 boxWorldUV 와 같은 규칙. 여러 조각을 이어 붙여도 무늬가 이어진다.
+ */
+export function worldUV(geom, tile) {
+  const pos = geom.attributes.position, nor = geom.attributes.normal, uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ax = Math.abs(nor.getX(i)), ay = Math.abs(nor.getY(i)), az = Math.abs(nor.getZ(i));
+    let u, v;
+    if (az >= ax && az >= ay) { u = x; v = y; } else if (ax >= ay) { u = y; v = z; } else { u = x; v = z; }
+    uv[i * 2] = u / tile[0]; uv[i * 2 + 1] = v / tile[1];
+  }
+  geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geom;
+}
+
+/**
+ * 풍화 효과: 넓은 얼룩(반복 무늬가 눈에 띄지 않게)과 벽 아래 흙때/빗물 자국을 셰이더에서 곱한다.
+ * blotch = 얼룩 세기, scale = 얼룩 크기 m, grime = 벽 때 세기(0 이면 바닥용). 화질 '높음' 에서만.
+ */
+export function weather(mat, { blotch = 0.3, scale = 9, grime = 0 } = {}) {
+  if (!GFX.weather) return mat;
+  mat.userData.weather = { blotch, scale, grime };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.wx = { value: new THREE.Vector3(blotch, 1 / scale, grime) };
+    sh.vertexShader = `varying vec3 vWp;\n${sh.vertexShader}`.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec4 wp_ = vec4(transformed, 1.0);
+      #ifdef USE_INSTANCING
+        wp_ = instanceMatrix * wp_;
+      #endif
+      vWp = (modelMatrix * wp_).xyz;`);
+    sh.fragmentShader = `varying vec3 vWp; uniform vec3 wx;
+      float h2(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
+      float fbm(vec2 p) { return 0.5 * vn(p) + 0.27 * vn(p * 2.3 + 7.1) + 0.15 * vn(p * 5.1 + 3.7) + 0.08 * vn(p * 11.7); }
+      ${sh.fragmentShader}`.replace('#include <map_fragment>', `#include <map_fragment>
+      {
+        vec2 wq = wx.z > 0.0 ? vec2(vWp.x + vWp.y, vWp.z) : vWp.xy;
+        float wn = fbm(wq * wx.y);
+        diffuseColor.rgb *= 1.0 + wx.x * (wn - 0.5) * 2.0;
+        if (wx.z > 0.0) {
+          float streak = vn(vec2(wq.x * 2.6, vWp.z * 0.22)) * vn(vec2(wq.x * 7.0, vWp.z * 0.5 + 9.0));
+          float low = exp(-max(vWp.z, 0.0) / 0.5) * (0.35 + 0.65 * fbm(wq * 2.0));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.52, 0.46, 0.38), clamp(wx.z * (streak * 0.9 + low), 0.0, 0.85));
+        }
+      }`);
+  };
+  mat.customProgramCacheKey = () => 'weather';
+  return mat;
 }

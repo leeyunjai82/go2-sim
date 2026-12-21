@@ -282,7 +282,7 @@ export class PiDog {
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.flipY = false; // glTF UV 규약 (v 아래쪽이 0)
-      tex.anisotropy = 4;
+      tex.anisotropy = 8;
       return tex;
     };
     const side = new THREE.MeshStandardMaterial({ map: plate('#abb0c5', 1024, 200), metalness: 0.3, roughness: 0.45 });

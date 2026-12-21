@@ -1,7 +1,9 @@
 // 가상 산업단지 월드: 창고(랙), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스.
 // 장애물은 모두 회전 박스(OBB)로 관리 -> 충돌, 카메라 가림 판정, 내비게이션 격자에 공통 사용.
 import * as THREE from 'three';
-import { applyTexture, boxWorldUV, loadTexture } from './textures.js';
+import { applyNormal, applyTexture, boxWorldUV, loadTexture, weather, worldUV } from './textures.js';
+import { Foliage } from './foliage.js';
+import { GFX } from './gfx.js';
 import { carKinds, makeBenchModel, makeCarModel } from './models.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -18,7 +20,7 @@ function canvasTex(w, h, draw, repeat = [1, 1]) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(repeat[0], repeat[1]);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = GFX.anisotropy;
   return t;
 }
 
@@ -32,8 +34,9 @@ function noiseFill(g, w, h, base, amp, n = 6000) {
 }
 
 export class World {
-  constructor(scene) {
+  constructor(scene, renderer) {
     this.scene = scene;
+    this.renderer = renderer;   // 하늘 이미지 -> 반사 환경 맵 변환용
     this.obstacles = [];      // {cx,cy,hx,hy,rot,z0,z1,occlude,kind}
     this.detectables = [];    // 정적 탐지 대상 (차량 등)
     this.terrain = [];        // 높이 지형: 데크/계단/경사로 (groundHeight 해석식)
@@ -76,6 +79,10 @@ export class World {
         g.strokeStyle = 'rgba(0,0,0,0.15)'; g.lineWidth = 2; g.strokeRect(0, 0, w, h);
       }, [12, 9]), roughness: 0.85 }),
       road: M({ color: 0x3a3c40, roughness: 0.9 }),
+      gravel: M({ color: 0xb8a27a, roughness: 1 }),
+      slab: M({ color: 0xb8bcc2, roughness: 0.85 }),
+      wood: M({ color: 0xa9804f, roughness: 0.85 }),
+      log: M({ color: 0x7a5636, roughness: 0.95 }),
       line: M({ color: 0xe8e8e0, roughness: 0.6 }),
       yellow: M({ color: 0xe0b020, roughness: 0.6 }),
       floorYellow: M({ color: 0xe0b020, roughness: 0.6 }),
@@ -90,10 +97,7 @@ export class World {
       metal: M({ color: 0x9aa2aa, roughness: 0.4, metalness: 0.6 }),
       fence: M({ color: 0x8a9098, roughness: 0.5, metalness: 0.5, transparent: true, opacity: 0.55 }),
       post: M({ color: 0x5c6168, roughness: 0.5, metalness: 0.5 }),
-      trunk: M({ color: 0x5a3e2a, roughness: 1 }),
-      leaf: M({ color: 0x3f7a35, roughness: 1 }),
-      bush: M({ color: 0x356b2c, roughness: 1 }),
-      glass: M({ color: 0x223040, roughness: 0.2, metalness: 0.6 }),
+      glass: M({ color: 0x4a6078, roughness: 0.08, metalness: 0.85 }),
       dock: M({ color: 0x1d8f5a, roughness: 0.5, emissive: 0x0a3a20 }),
       tank: M({ color: 0xdfe3e6, roughness: 0.4, metalness: 0.5 }),
     };
@@ -101,16 +105,47 @@ export class World {
     mats.wallWh.userData.tile = [3, 3];
     mats.roof.userData.tile = [4, 4];
     mats.fence.userData.tile = [2.2, 2.2];
+    mats.road.userData.tile = [5, 5];
+    mats.gravel.userData.tile = [2.5, 2.5];
+    mats.slab.userData.tile = [3, 3];
+    mats.wood.userData.tile = [2, 2];
+    mats.log.userData.tile = [0.8, 0.8];
     // 외부 이미지가 있으면 교체 (없으면 위 색/코드 텍스처 유지)
-    for (const k of ['asphalt', 'grass', 'park', 'concrete']) applyTexture(mats[k], k, { keepRepeat: true });
-    applyTexture(mats.wallWh, 'wall');
-    applyTexture(mats.roof, 'roof');
+    mats.asphalt.map.repeat.multiplyScalar(2.2); // 골재가 실제 크기(1~2 cm)로 보이게
+    mats.grass.map.repeat.set(160, 160);
+    mats.park.map.repeat.set(20, 12.4);
+    applyTexture(mats.asphalt, 'asphalt', { keepRepeat: true, normal: 0.8 });
+    for (const k of ['grass', 'park']) {
+      applyTexture(mats[k], 'lawn', { keepRepeat: true, normal: 1, onMissing: () => applyTexture(mats[k], k, { keepRepeat: true }) });
+    }
+    applyTexture(mats.concrete, 'floor', { keepRepeat: true, normal: 0.6, onLoad: () => { mats.concrete.roughness = 0.55; }, onMissing: () => applyTexture(mats.concrete, 'concrete', { keepRepeat: true }) });
+    weather(mats.asphalt, { blotch: 0.38, scale: 8 });
+    weather(mats.road, { blotch: 0.3, scale: 5 });
+    weather(mats.grass, { blotch: 0.4, scale: 14 });
+    weather(mats.park, { blotch: 0.35, scale: 6 });
+    weather(mats.gravel, { blotch: 0.3, scale: 3 });
+    weather(mats.concrete, { blotch: 0.3, scale: 5 });
+    weather(mats.slab, { blotch: 0.3, scale: 1.5, grime: 0.6 });
+    weather(mats.wood, { blotch: 0.3, scale: 0.8 });
+    weather(mats.wallWh, { blotch: 0.12, scale: 5, grime: 0.7 });
+    weather(mats.wallBlue, { blotch: 0.12, scale: 4, grime: 0.6 });
+    weather(mats.tank, { blotch: 0.12, scale: 3, grime: 0.9 });
+    weather(mats.yellow, { blotch: 0.3, scale: 0.7 });
+    weather(mats.line, { blotch: 0.45, scale: 0.6 });
+    weather(mats.floorYellow, { blotch: 0.4, scale: 0.8 });
+    applyTexture(mats.road, 'road', { normal: 1.2 });
+    applyTexture(mats.gravel, 'gravel', { normal: 1 });
+    applyTexture(mats.slab, 'concrete', { normal: 0.5 });
+    applyTexture(mats.wood, 'wood', { normal: 1 });
+    applyTexture(mats.log, 'bark', { normal: 1 });
+    applyTexture(mats.wallWh, 'wall', { normal: 1 });
+    applyTexture(mats.roof, 'roof', { normal: 1 });
     applyTexture(mats.box, 'cardboard');
     // 두 번째 상자 무늬: cardboard2 가 없으면 cardboard 를 어둡게 써서 구분
     applyTexture(mats.boxDark, 'cardboard2', {
       onMissing: () => applyTexture(mats.boxDark, 'cardboard', { onLoad: () => mats.boxDark.color.set(0xc9b9a2) }),
     });
-    applyTexture(mats.pallet, 'pallet');
+    applyTexture(mats.pallet, 'pallet', { normal: 1 });
     applyTexture(mats.tank, 'tank');
     // 철망 펜스: 투명 배경 PNG 를 alphaTest 로 잘라 그림
     applyTexture(mats.fence, 'fence', {
@@ -143,7 +178,12 @@ export class World {
       mat.polygonOffsetFactor = -layer;
       mat.polygonOffsetUnits = -layer * 4;
     }
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, y1 - y0), mat);
+    const geom = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+    if (mat.userData.tile) { // 월드 좌표 기준 무늬: 이어진 도로끼리 무늬가 끊기지 않음
+      const uv = geom.attributes.uv, [tx, ty] = mat.userData.tile;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, (x0 + uv.getX(i) * (x1 - x0)) / tx, (y0 + uv.getY(i) * (y1 - y0)) / ty);
+    }
+    const m = new THREE.Mesh(geom, mat);
     m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
     m.receiveShadow = true;
     this.scene.add(m);
@@ -245,6 +285,7 @@ export class World {
     wall(x1, (y0 + y1) / 2, t, y1 - y0);            // 동쪽
     // 지붕 (로봇이 실내에 있으면 숨김)
     this.roof = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(x1 - x0 + 0.6, y1 - y0 + 0.6, 0.3), M.roof.userData.tile), M.roof);
+    M.roof.emissive.set(0xffffff); M.roof.emissiveMap = null; M.roof.emissiveIntensity = 0; // 실내 반사광 대용 (setNight)
     this.roof.position.set((x0 + x1) / 2, (y0 + y1) / 2, H + 0.15);
     this.roof.castShadow = true;
     this.scene.add(this.roof);
@@ -389,11 +430,17 @@ export class World {
       }
     });
     mat.emissiveMap = emi;
+    weather(mat, { blotch: 0.1, scale: 6, grime: 0.45 });
     this.windowMats.push(mat);
     // 외부 이미지: 낮 텍스처가 있으면 교체. 야간 마스크가 없으면 발광 끔 (배치가 달라 코드 마스크와 안 맞음)
     applyTexture(mat, 'office_day', {
+      normal: 1,
       onLoad: () => applyTexture(mat, 'office_night', { prop: 'emissiveMap', onMissing: () => { mat.emissive.set(0x000000); } }),
     });
+    if (GFX.normals) { // 유리창만 매끈하게: 하늘이 비침
+      for (const prop of ['roughnessMap', 'metalnessMap']) applyTexture(mat, 'office_r', { prop, onLoad: () => { mat.roughness = 1; mat.metalness = 1; } });
+      loadTexture('office_glass').then((t) => { if (t) { mat.map = t; mat.needsUpdate = true; } });
+    }
     this.box((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, H, mat, { kind: 'building' });
     this.box((x0 + x1) / 2, y0 - 1.5, 8, 3, 0.3, M.wallBlue, { z0: 3.2, collide: false, occlude: false, kind: 'canopy' });
     this.box((x0 + x1) / 2 - 3.6, y0 - 2.8, 0.3, 0.3, 3.2, M.post, { kind: 'post' });
@@ -420,6 +467,7 @@ export class World {
         const stack = rnd() < 0.45 ? 2 : 1;
         for (let k = 0; k < stack; k++) {
           const mat = new THREE.MeshStandardMaterial({ color: colors[Math.floor(rnd() * colors.length)], roughness: 0.6, metalness: 0.3 });
+          weather(mat, { blotch: 0.22, scale: 1.6, grime: 1.0 });
           mat.userData.tile = [L, Hc]; // 긴 측면에 이미지 1장
           const m = this.box(cx, cy, W, L, Hc, mat, { z0: k * Hc, collide: k === 0, kind: 'container' });
           endFaceUV(m.geometry, W, Hc);
@@ -433,13 +481,16 @@ export class World {
       }
     }
     // 외부 이미지(회색조 골판)는 컨테이너 색과 곱해진다. 적용되면 가짜 골판(rib) 박스는 숨김
-    applyTexture(mats, 'container', { keepColor: true, onLoad: () => ribs.forEach((r) => { r.visible = false; }) });
+    applyTexture(mats, 'container', { keepColor: true, normal: 1, onLoad: () => ribs.forEach((r) => { r.visible = false; }) });
     // 컨테이너 문(끝면): BoxGeometry 면 순서 [+x, -x, +y, -y, +z, -z] 중 +y/-y 에 문 재질
     loadTexture('container_door').then((t) => {
       if (!t) return;
       for (const b of boxes) {
         const side = b.material, door = side.clone();
+        weather(door, side.userData.weather); // clone 은 셰이더 수정을 복사하지 않음
         door.map = t;
+        door.normalMap = null;
+        applyNormal(door, 'container_door', 1);
         b.material = [side, side, door, door, side, side];
       }
     });
@@ -509,25 +560,14 @@ export class World {
 
   _park() {
     const M = this.mats;
-    const trunkG = new THREE.CylinderGeometry(0.18, 0.25, 2.4, 7);
-    const leafG = new THREE.IcosahedronGeometry(1.6, 1);
-    const bushG = new THREE.IcosahedronGeometry(0.75, 1);
-    this.trees = [];
+    const F = new Foliage(this.scene);
     const tree = (x, y, s = 1) => {
-      const tr = new THREE.Mesh(trunkG, M.trunk);
-      tr.rotation.x = Math.PI / 2; tr.position.set(x, y, 1.2 * s); tr.scale.setScalar(s);
-      const lf = new THREE.Mesh(leafG, M.leaf);
-      lf.position.set(x, y, 3.2 * s); lf.scale.set(s, s, s * 1.15);
-      tr.castShadow = lf.castShadow = true;
-      this.scene.add(tr, lf);
+      F.tree(x, y, s);
       this.obstacles.push({ cx: x, cy: y, hx: 0.3, hy: 0.3, rot: 0, z0: 0, z1: 2.2, occlude: true, collide: true, kind: 'tree' });
       this.obstacles.push({ cx: x, cy: y, hx: 1.3 * s, hy: 1.3 * s, rot: 0, z0: 2.2 * s, z1: 4.6 * s, occlude: true, collide: false, kind: 'canopy' });
     };
     const bush = (x, y) => {
-      const b = new THREE.Mesh(bushG, M.bush);
-      b.position.set(x, y, 0.5); b.scale.set(1.3, 1.0, 0.85);
-      b.castShadow = true;
-      this.scene.add(b);
+      F.bush(x, y);
       this.obstacles.push({ cx: x, cy: y, hx: 0.85, hy: 0.65, rot: 0, z0: 0, z1: 1.1, occlude: true, collide: true, kind: 'bush' });
     };
     for (let i = 0; i < 38; i++) {
@@ -540,7 +580,7 @@ export class World {
       if (Math.abs(y + 27) < 1.8) continue;
       bush(x, y);
     }
-    this.plane(18, -28.2, 68, -25.8, new THREE.MeshStandardMaterial({ color: 0xb8a27a, roughness: 1 }), 0.009);
+    this.plane(18, -28.2, 68, -25.8, M.gravel, 0.009);
     for (const x of [28, 40, 52]) {
       const b = makeBenchModel();
       if (!b) { this.box(x, -29, 1.8, 0.5, 0.45, M.pallet, { kind: 'bench', occlude: false }); continue; }
@@ -552,6 +592,9 @@ export class World {
     // 외곽 수목
     for (let x = -66; x <= 66; x += 7) { tree(x, 47.5 + rnd(), 1.1); }
     for (let y = -40; y <= 40; y += 8) { tree(-73 + rnd(), y, 1.1); tree(73 + rnd(), y, 1.1); }
+    F.build();
+    // 공원 잔디 잎 (산책로 제외)
+    if (GFX.grass) F.grass(18, -43, 68, -12, 9, (x, y) => Math.abs(y + 27) < 1.35);
   }
 
   _gateHouse() {
@@ -618,22 +661,27 @@ export class World {
     s.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffffff, 2.2);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.set(GFX.shadow, GFX.shadow);
     const sc = this.sun.shadow.camera;
     sc.left = -30; sc.right = 30; sc.top = 30; sc.bottom = -30; sc.near = 1; sc.far = 120;
     this.sun.shadow.bias = -0.0005;
-    this.sunOffset = new THREE.Vector3(-30, -20, 50);
+    this.sunOffset = new THREE.Vector3(-30, -20, 41); // 하늘 사진의 해 방향(고도 약 49도)과 같게
     s.add(this.sun, this.sun.target);
     s.fog = new THREE.Fog(0xbfd4e6, 60, 220);
     this.bgColor = new THREE.Color(0xbfd4e6);
     s.background = this.bgColor;
     this.sky = { day: null, night: null };
+    this.env = { day: null, night: null };
+    // 하늘 이미지는 Y-up 파노라마 -> Z-up 월드에 맞게 세움
+    s.backgroundRotation.x = s.environmentRotation.x = Math.PI / 2;
+    const pmrem = this.renderer ? new THREE.PMREMGenerator(this.renderer) : null;
     for (const k of ['day', 'night']) {
-      loadTexture(`sky_${k}`).then((t) => {
+      loadTexture(k === 'day' ? 'sky_photo' : 'sky_night').then((t) => t || loadTexture(`sky_${k}`)).then((t) => {
         if (!t) return;
         t.mapping = THREE.EquirectangularReflectionMapping;
         t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
         this.sky[k] = t;
+        if (pmrem) this.env[k] = pmrem.fromEquirectangular(t).texture; // 반사/주변광
         this.setNight(this.night);
       });
     }
@@ -643,15 +691,19 @@ export class World {
   setNight(night) {
     this.night = night;
     const s = this.scene;
-    this.hemi.intensity = night ? 0.12 : 1.0;
+    const env = night ? this.env.night : this.env.day;
+    s.environment = env;
+    s.environmentIntensity = night ? 1.0 : 1.15;
+    this.hemi.intensity = night ? 0.12 : env ? 0.3 : 1.0; // 환경 맵이 주변광을 나눠 맡음
     this.hemi.color.set(night ? 0x5070a0 : 0xcfe6ff);
-    this.sun.intensity = night ? 0.15 : 2.2;
-    this.sun.color.set(night ? 0x8fa8ff : 0xffffff);
-    s.fog.color.set(night ? 0x0a0f1a : 0xbfd4e6);
+    this.sun.intensity = night ? 0.15 : env ? 3.4 : 2.2;
+    this.sun.color.set(night ? 0x8fa8ff : 0xfff0dc);
+    s.fog.color.set(night ? 0x0a0f1a : 0xb9c5d1);
     s.fog.near = night ? 20 : 60; s.fog.far = night ? 90 : 220;
-    this.bgColor.set(night ? 0x070b14 : 0xbfd4e6);
+    this.bgColor.set(night ? 0x070b14 : 0xb9c5d1);
     s.background = (night ? this.sky.night : this.sky.day) || this.bgColor;
     for (const m of this.windowMats) m.emissiveIntensity = night ? 1.2 : 0;
+    this.mats.roof.emissiveIntensity = night ? 0 : 0.05;
     for (const l of this.indoorLights) l.intensity = night ? 60 : 12;
   }
 
@@ -746,7 +798,9 @@ export class World {
       this._stairNose = this._stairNose || [];
       this._stairNose.push(nose.translate(nx, ny, h + 0.003));
     }
-    const m = new THREE.Mesh(mergeGeometries(geos), mat);
+    const sg = mergeGeometries(geos);
+    if (mat.userData.tile) worldUV(sg, mat.userData.tile);
+    const m = new THREE.Mesh(sg, mat);
     m.castShadow = true; m.receiveShadow = true;
     this.scene.add(m);
     const nm = new THREE.Mesh(mergeGeometries(this._stairNose), this.mats.yellow);
@@ -779,8 +833,9 @@ export class World {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3));
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat.clone());
-    m.material.side = THREE.DoubleSide;
+    if (mat.userData.tile) worldUV(g, mat.userData.tile);
+    mat.side = THREE.DoubleSide; // 복제하지 않고 공유: 텍스처가 나중에 로드되어도 함께 적용됨
+    const m = new THREE.Mesh(g, mat);
     m.castShadow = true; m.receiveShadow = true;
     this.scene.add(m);
   }
@@ -856,7 +911,7 @@ export class World {
 
   /** 사무동 정문 앞 단상: 높이 0.45 m, 남쪽 계단 3단 */
   _officeSteps() {
-    const mat = new THREE.MeshStandardMaterial({ color: 0xb8bcc2, roughness: 0.85 });
+    const mat = this.mats.slab;
     const X0 = -50, X1 = -44, Y0 = 9.6, Y1 = 12;
     this._terrainBox(X0, X1, Y0, Y1, 0.45, mat);
     this._stairs(X0, X1, Y0 - 0.9, Y0, 'y', 1, 3, 0.15, mat);

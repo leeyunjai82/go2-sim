@@ -3,6 +3,7 @@
 // 실제 YOLO/OpenVINO 탐지는 브리지의 VideoClient.GetImageSample 프레임으로 클라이언트에서 수행.
 import * as THREE from 'three';
 import { CFG, SIM } from './config.js';
+import { OUTPUT_GLSL, ScreenPass } from './post.js';
 
 const CLS_COLOR = { person: '#ff3b3b', car: '#3bb0ff', fire: '#ff9a1a', spill: '#c45bff', box: '#ffd23b' };
 
@@ -13,8 +14,13 @@ export class Perception {
     this.robot = robot;
     this.world = world;
     const c = CFG.cam;
-    this.rt = new THREE.WebGLRenderTarget(c.width, c.height, { samples: 4 });
-    this.rt.texture.colorSpace = THREE.SRGBColorSpace;
+    // 장면은 선형 HDR 로 그리고, 화면과 같은 톤매핑 + sRGB 변환을 거쳐 8bit 로 읽는다
+    // (three.js 는 렌더 타깃에는 톤매핑을 적용하지 않으므로 직접 처리)
+    this.hdr = new THREE.WebGLRenderTarget(c.width, c.height, { samples: 4, type: THREE.HalfFloatType });
+    this.rt = new THREE.WebGLRenderTarget(c.width, c.height, { depthBuffer: false });
+    this.out = new ScreenPass(`uniform sampler2D tex; varying vec2 vUv; ${OUTPUT_GLSL}
+      void main() { gl_FragColor = vec4(toOutput(texture2D(tex, vUv).rgb), 1.0); }`,
+    { tex: { value: this.hdr.texture }, toneMappingExposure: { value: 1 } });
     this.pixels = new Uint8Array(c.width * c.height * 4);
     this.canvas = document.createElement('canvas');
     this.canvas.width = c.width; this.canvas.height = c.height;
@@ -28,8 +34,10 @@ export class Perception {
   _grab() {
     const r = this.renderer, c = CFG.cam;
     const prev = r.getRenderTarget();
-    r.setRenderTarget(this.rt);
+    r.setRenderTarget(this.hdr);
     r.render(this.scene, this.robot.camera);
+    this.out.u.toneMappingExposure.value = r.toneMappingExposure;
+    this.out.render(r, this.rt);
     r.readRenderTargetPixels(this.rt, 0, 0, c.width, c.height, this.pixels);
     r.setRenderTarget(prev);
     const img = this.ctx.createImageData(c.width, c.height);

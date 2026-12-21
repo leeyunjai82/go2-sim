@@ -4,6 +4,7 @@
 // 치수는 모두 시뮬 값. 실기가 통과할 수 있는 단 높이/틈/사다리는 확인 필요.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { applyTexture, weather, worldUV } from './textures.js';
 
 const YA = 0.4, YB = 5.6, HALF = 1.0; // 차로 중심 y, 차로 반폭
 const G = 9.81;
@@ -12,7 +13,9 @@ const boxG = (x0, x1, y0, y1, z0, z1) => new THREE.BoxGeometry(x1 - x0, y1 - y0,
   .translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
 
 function add(W, geos, mat) {
-  const m = new THREE.Mesh(geos.length === 1 ? geos[0] : mergeGeometries(geos), mat);
+  const g = geos.length === 1 ? geos[0] : mergeGeometries(geos);
+  if (mat.userData.tile) worldUV(g, mat.userData.tile);
+  const m = new THREE.Mesh(g, mat);
   m.castShadow = true; m.receiveShadow = true;
   W.scene.add(m);
   return m;
@@ -84,10 +87,11 @@ export function ladderSnap(L, s) {
 // ---------------------------------------------------------------- 만들기
 export function buildCourse(W) {
   const M = W.mats;
-  const wood = new THREE.MeshStandardMaterial({ color: 0xa9804f, roughness: 0.9 });
-  const logM = new THREE.MeshStandardMaterial({ color: 0x7a5636, roughness: 0.95 });
-  const conc = new THREE.MeshStandardMaterial({ color: 0xa3a5a4, roughness: 0.9 });
-  const soil = new THREE.MeshStandardMaterial({ color: 0x8b7a60, roughness: 1.0, flatShading: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+  const wood = M.wood, logM = M.log, conc = M.slab;
+  const soil = new THREE.MeshStandardMaterial({ color: 0x8b7a60, roughness: 1.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+  weather(soil, { blotch: 0.35, scale: 1.2 });
+  soil.userData.tile = [2, 2];
+  applyTexture(soil, 'dirt', { normal: 1.3 });
   const steel = new THREE.MeshStandardMaterial({ color: 0x6d7683, roughness: 0.5, metalness: 0.5 });
   const A0 = YA - HALF, A1 = YA + HALF, B0 = YB - HALF, B1 = YB + HALF;
   const care = (x0, x1, y0, y1, label, vx, raise, clear) => W.careZones.push({ x0, x1, y0, y1, label, vx, raise, clear });
@@ -148,7 +152,9 @@ export function buildCourse(W) {
     const x1 = x0 + nx * cell, y1 = y0 + ny * cell;
     W.terrain.push({ type: 'grid', x0, x1, y0, y1, cell, nx, ny, h });
     add(W, lite, conc);
-    add(W, dark, new THREE.MeshStandardMaterial({ color: 0x858a8e, roughness: 0.9 }));
+    const slab2 = weather(conc.clone(), conc.userData.weather); // 어두운 칸
+    applyTexture(slab2, 'concrete', { normal: 0.5, onLoad: () => slab2.color.set(0xb4b9be) });
+    add(W, dark, slab2);
     care(x0, x1, y0, y1, '블록', 0.5, 0.12, 0.45);
     navOnly(W, x0, x1, y0, y1);
     board(W, '3 블록', x0, A1 + 0.45, -Math.PI / 2);

@@ -1,5 +1,7 @@
 import { CFG, MODE, SIM } from './config.js';
 import * as THREE from 'three';
+import { GFX, setQuality } from './gfx.js';
+import { Post } from './post.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { World } from './world.js';
 import { PiDog, SPORT_ID } from './robot.js';
@@ -17,9 +19,12 @@ class App {
   async init() {
     const canvas = $('c');
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, GFX.pixelRatio));
+    this.renderer.toneMapping = THREE.NeutralToneMapping; // 밝은 곳만 눌러 색을 유지
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.post = GFX.post ? new Post(this.renderer) : null;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.05, 400);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -29,7 +34,7 @@ class App {
 
     const params = new URLSearchParams(location.search);
     await preloadModels(); // 사람/차량 CC0 모델 (없으면 절차적 모델)
-    this.world = new World(this.scene);
+    this.world = new World(this.scene, this.renderer);
     // 물리 엔진 (Rapier WASM). 로드 실패 또는 ?physics=0 이면 2D 충돌 + 해석적 지면 높이로 동작
     this.physics = null;
     if (params.get('physics') !== '0') {
@@ -198,6 +203,8 @@ class App {
       const o = document.createElement('option'); o.value = id; o.textContent = sc.name; sel.appendChild(o);
     }
     $('btnStart').onclick = () => this.loadScenario(sel.value);
+    $('quality').value = GFX.name;
+    $('quality').onchange = (e) => setQuality(e.target.value, $('scenario').value);
     $('night').onchange = (e) => this.setNight(e.target.checked);
     $('autoRespond').onchange = (e) => { this.auto.autoRespond = e.target.checked; };
     for (const b of $('autoModes').querySelectorAll('button')) {
@@ -491,6 +498,30 @@ class App {
     this.bridge.tick(dt);
   }
 
+  _drawMain() {
+    if (this.post) this.post.render(this.scene, this.camera);
+    else this.renderer.render(this.scene, this.camera);
+  }
+
+  /** 화면이 계속 느리면(약 22 fps 미만) 무거운 효과부터 단계적으로 끔: 구석 음영 -> 해상도 -> 후처리/그림자 크기 */
+  _adapt(real) {
+    if (!GFX.post || document.hidden) return;
+    this._slow = (this._slow ?? -4) + (real > 0.045 ? real : -real * 2); // 시작 직후 로딩 구간은 여유를 둠
+    if (this._slow < -4) this._slow = -4;
+    if (this._slow < 3) return;
+    this._slow = -1;
+    this._lod = (this._lod || 0) + 1;
+    if (this._lod === 1) this.post.ao = false;
+    else if (this._lod === 2) { this.renderer.setPixelRatio(1); this._resize(); }
+    else if (this._lod === 3) {
+      this.post.dispose(); this.post = null;
+      const sh = this.world.sun.shadow;
+      sh.mapSize.set(1024, 1024);
+      if (sh.map) { sh.map.dispose(); sh.map = null; }
+      this.log('info', "화면이 느려 효과를 줄였습니다. 화질을 '낮음' 으로 바꾸면 더 빨라집니다");
+    }
+  }
+
   _frame() {
     // 렌더링이 느려도(저사양 GPU) sim 시간이 실시간을 따라가도록 1/30 s 이하로 나눠 여러 번 스텝
     const real = Math.min(this.clock.getDelta(), 0.25);
@@ -504,7 +535,8 @@ class App {
     R.setScissorTest(false);
     const size = R.getSize(new THREE.Vector2());
     R.setViewport(0, 0, size.x, size.y);
-    R.render(this.scene, this.camera);
+    this._drawMain();
+    this._adapt(real);
     // PiP: 로봇 전방 카메라
     const pip = $('pip').getBoundingClientRect(), cv = R.domElement.getBoundingClientRect();
     const px = pip.left - cv.left, py = cv.bottom - pip.bottom;

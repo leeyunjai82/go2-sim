@@ -3,6 +3,8 @@
 //   assets/models/cars.glb  : Rgsdev "Free Low Poly Vehicles Pack" (CC0) — 차종별 {이름}_paint / {이름}_parts 메시
 //   assets/models/bench/    : Poly Haven "Painted Wooden Bench" (CC0), 텍스처 512 px 로 축소
 // 출처와 라이선스: assets/models/LICENSES.md
+import { GFX } from './gfx.js';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -158,10 +160,10 @@ function prepCars(gltf) {
     // 내보낼 때 미터·원점(바닥 중심)·+x 전방으로 정리해 둔 지오메트리 그대로 사용
     const box = new THREE.Box3().setFromBufferAttribute(paint.geometry.attributes.position)
       .union(new THREE.Box3().setFromBufferAttribute(parts.geometry.attributes.position));
-    types[name] = { paint: paint.geometry, parts: parts.geometry, size: box.getSize(new THREE.Vector3()) };
+    types[name] = { paint: toCreasedNormals(paint.geometry, 0.55), parts: parts.geometry, size: box.getSize(new THREE.Vector3()) };
   });
   if (!Object.keys(types).length) return null;
-  partsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.2 });
+  partsMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.2 });
   return { types, names: Object.keys(types), paintMats: new Map() };
 }
 
@@ -174,7 +176,10 @@ export function makeCarModel(kind, color, L = 4.5, W = 1.95) {
   const t = C.types[kind] || C.types[C.names[0]];
   let paint = C.paintMats.get(color);
   if (!paint) {
-    paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.55 });
+    // 자동차 도장: 화질 '높음' 은 투명 코팅층(clearcoat)으로 하늘이 비침
+    paint = GFX.clearcoat
+      ? new THREE.MeshPhysicalMaterial({ color, roughness: 0.45, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.06 })
+      : new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.35 });
     C.paintMats.set(color, paint);
   }
   const sx = L / t.size.x, sy = W / t.size.y, sz = (sx + sy) / 2;
