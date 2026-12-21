@@ -1,7 +1,7 @@
 // 가상 산업단지 월드: 창고(랙), 사무동, 컨테이너 야적장, 주차장, 탱크 설비, 공원, 외곽 펜스.
 // 장애물은 모두 회전 박스(OBB)로 관리 -> 충돌, 카메라 가림 판정, 내비게이션 격자에 공통 사용.
 import * as THREE from 'three';
-import { applyTexture, boxWorldUV } from './textures.js';
+import { applyTexture, boxWorldUV, loadTexture } from './textures.js';
 
 const rnd = (() => { let s = 12345; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
 
@@ -86,12 +86,23 @@ export class World {
     // 실제 크기 기준 UV 타일 (m). 박스 생성 전에 지정해야 한다.
     mats.wallWh.userData.tile = [3, 3];
     mats.roof.userData.tile = [4, 4];
+    mats.fence.userData.tile = [2.2, 2.2];
     // 외부 이미지가 있으면 교체 (없으면 위 색/코드 텍스처 유지)
     for (const k of ['asphalt', 'grass', 'park', 'concrete']) applyTexture(mats[k], k, { keepRepeat: true });
     applyTexture(mats.wallWh, 'wall');
     applyTexture(mats.roof, 'roof');
     applyTexture(mats.box, 'cardboard');
-    applyTexture(mats.boxDark, 'cardboard', { onLoad: () => mats.boxDark.color.set(0xc9b9a2) });
+    // 두 번째 상자 무늬: cardboard2 가 없으면 cardboard 를 어둡게 써서 구분
+    applyTexture(mats.boxDark, 'cardboard2', {
+      onMissing: () => applyTexture(mats.boxDark, 'cardboard', { onLoad: () => mats.boxDark.color.set(0xc9b9a2) }),
+    });
+    applyTexture(mats.pallet, 'pallet');
+    applyTexture(mats.tank, 'tank');
+    // 철망 펜스: 투명 배경 PNG 를 alphaTest 로 잘라 그림
+    applyTexture(mats.fence, 'fence', {
+      onLoad: () => Object.assign(mats.fence, { transparent: false, opacity: 1, alphaTest: 0.4, side: THREE.DoubleSide }),
+    });
+    applyTexture(mats.dock, 'dock_pad', { onLoad: () => mats.dock.emissive.set(0x051a10) });
     return mats;
   }
 
@@ -149,6 +160,31 @@ export class World {
     this._gateHouse();
     this._lampPosts();
     this._dock();
+    this._signs();
+  }
+
+  /** 벽 표지판: 이미지가 있을 때만 생성. phi = 표지판이 바라보는 방향(rad), w = 폭 m (높이는 이미지 비율) */
+  _sign(name, x, y, z, w, phi) {
+    loadTexture(name).then((t) => {
+      if (!t) return;
+      const h = w * t.image.height / t.image.width;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 }));
+      m.rotation.order = 'ZXY';
+      m.rotation.set(Math.PI / 2, 0, phi + Math.PI / 2);
+      m.position.set(x, y, z);
+      this.scene.add(m);
+    });
+  }
+
+  _signs() {
+    const N = Math.PI / 2, S = -Math.PI / 2, E = 0, W = Math.PI;
+    this._sign('sign_warehouse', 33.5, -0.17, 7.0, 5.4, S);   // 창고 남쪽 하역문 위 (외부)
+    this._sign('sign_forklift', 28.0, 0.17, 2.0, 0.8, N);     // 창고 내부 남쪽 벽
+    this._sign('sign_ppe', 39.0, 0.17, 2.0, 0.8, N);
+    this._sign('sign_nosmoking', 35.0, 34.83, 2.0, 0.8, S);   // 창고 내부 북쪽 벽
+    this._sign('sign_exit', 10.17, 15.5, 3.1, 0.9, E);        // 서쪽 출입문 위 (내부)
+    this._sign('sign_office', -47.0, 11.98, 5.2, 5.0, S);     // 사무동 입구 캐노피 위
+    this._sign('sign_gate', 6.98, -41.0, 1.8, 1.2, W);        // 경비실 도로 쪽 벽
   }
 
   _fence() {
@@ -311,7 +347,17 @@ export class World {
   _containers() {
     const colors = [0xb8402e, 0x2e6bb8, 0x3c8a4a, 0xd08a2a, 0x7a7f86, 0x8a3a8a];
     const W = 2.44, L = 6.06, Hc = 2.59;
-    const mats = [], ribs = [];
+    const mats = [], ribs = [], boxes = [];
+    // 양 끝면(y 방향 면)은 문 이미지 1장이 꽉 차도록 UV 재설정
+    const endFaceUV = (g, w, h) => {
+      const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        if (Math.abs(nor.getY(i)) < 0.5) continue;
+        const u = (pos.getX(i) + w / 2) / w;
+        uv.setXY(i, nor.getY(i) > 0 ? 1 - u : u, (pos.getZ(i) + h / 2) / h);
+      }
+      uv.needsUpdate = true;
+    };
     for (const cx of [-19, -13, -7, -1]) {
       for (const cy of [11, 18.5, 26, 33.5]) {
         if (rnd() < 0.15) continue;
@@ -320,6 +366,8 @@ export class World {
           const mat = new THREE.MeshStandardMaterial({ color: colors[Math.floor(rnd() * colors.length)], roughness: 0.6, metalness: 0.3 });
           mat.userData.tile = [L, Hc]; // 긴 측면에 이미지 1장
           const m = this.box(cx, cy, W, L, Hc, mat, { z0: k * Hc, collide: k === 0, kind: 'container' });
+          endFaceUV(m.geometry, W, Hc);
+          boxes.push(m);
           const rib = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, L - 0.4, Hc - 0.3),
             new THREE.MeshStandardMaterial({ color: mat.color.clone().multiplyScalar(0.8), roughness: 0.7, wireframe: false }));
           rib.position.copy(m.position);
@@ -330,6 +378,15 @@ export class World {
     }
     // 외부 이미지(회색조 골판)는 컨테이너 색과 곱해진다. 적용되면 가짜 골판(rib) 박스는 숨김
     applyTexture(mats, 'container', { keepColor: true, onLoad: () => ribs.forEach((r) => { r.visible = false; }) });
+    // 컨테이너 문(끝면): BoxGeometry 면 순서 [+x, -x, +y, -y, +z, -z] 중 +y/-y 에 문 재질
+    loadTexture('container_door').then((t) => {
+      if (!t) return;
+      for (const b of boxes) {
+        const side = b.material, door = side.clone();
+        door.map = t;
+        b.material = [side, side, door, door, side, side];
+      }
+    });
   }
 
   _parking() {
@@ -493,7 +550,18 @@ export class World {
     this.sunOffset = new THREE.Vector3(-30, -20, 50);
     s.add(this.sun, this.sun.target);
     s.fog = new THREE.Fog(0xbfd4e6, 60, 220);
-    s.background = new THREE.Color(0xbfd4e6);
+    this.bgColor = new THREE.Color(0xbfd4e6);
+    s.background = this.bgColor;
+    this.sky = { day: null, night: null };
+    for (const k of ['day', 'night']) {
+      loadTexture(`sky_${k}`).then((t) => {
+        if (!t) return;
+        t.mapping = THREE.EquirectangularReflectionMapping;
+        t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+        this.sky[k] = t;
+        this.setNight(this.night);
+      });
+    }
     this.setNight(false);
   }
 
@@ -506,7 +574,8 @@ export class World {
     this.sun.color.set(night ? 0x8fa8ff : 0xffffff);
     s.fog.color.set(night ? 0x0a0f1a : 0xbfd4e6);
     s.fog.near = night ? 20 : 60; s.fog.far = night ? 90 : 220;
-    s.background.set(night ? 0x070b14 : 0xbfd4e6);
+    this.bgColor.set(night ? 0x070b14 : 0xbfd4e6);
+    s.background = (night ? this.sky.night : this.sky.day) || this.bgColor;
     for (const m of this.windowMats) m.emissiveIntensity = night ? 1.2 : 0;
     for (const l of this.indoorLights) l.intensity = night ? 60 : 12;
   }

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 const BASE = 'assets/textures/';
 const loader = new THREE.TextureLoader();
 const cache = new Map();
-const ALPHA = new Set(['fire', 'spill']); // 투명 배경 PNG 우선
+const ALPHA = new Set(['fire', 'spill', 'fence']); // 투명 배경 PNG 우선
 
 /** 이름 -> 설명 (docs/asset_prompts.md 와 동일한 목록) */
 export const TEXTURE_FILES = {
@@ -22,6 +22,21 @@ export const TEXTURE_FILES = {
   fire: '불꽃 (투명 배경 PNG)',
   spill: '바닥 기름 얼룩 (투명 배경 PNG)',
   dock_sign: '충전 스테이션 표지판',
+  sky_day: '낮 하늘 파노라마 (equirectangular)',
+  sky_night: '밤 하늘 파노라마 (equirectangular)',
+  tank: '저장 탱크 외피 (원통 둘레로 감김)',
+  container_door: '컨테이너 문 쪽 끝면 (회색조)',
+  cardboard2: '두 번째 골판지 상자 무늬',
+  pallet: '나무 팔레트 윗면',
+  fence: '철망 펜스 (투명 배경 PNG, 반복)',
+  dock_pad: '충전 패드 바닥면',
+  sign_warehouse: '창고 간판 (하역문 위)',
+  sign_forklift: '지게차 주의 표지',
+  sign_ppe: '안전모·안전조끼 착용 표지',
+  sign_nosmoking: '금연 표지',
+  sign_exit: '비상구 표지',
+  sign_office: '사무동 간판',
+  sign_gate: '경비실 표지',
 };
 
 /**
