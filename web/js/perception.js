@@ -3,6 +3,7 @@
 // 실제 YOLO/OpenVINO 탐지는 브리지의 VideoClient.GetImageSample 프레임으로 클라이언트에서 수행.
 import * as THREE from 'three';
 import { CFG, SIM } from './config.js';
+import { tr } from './i18n.js';
 import { OUTPUT_GLSL, ScreenPass } from './post.js';
 
 const CLS_COLOR = { person: '#ff3b3b', car: '#3bb0ff', fire: '#ff9a1a', spill: '#c45bff', box: '#ffd23b' };
@@ -145,7 +146,7 @@ export class Perception {
     const col = CLS_COLOR[d.cls] || '#fff';
     g.strokeStyle = col; g.lineWidth = Math.max(1.5, 2 * scale);
     g.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    const txt = `${d.label} ${(d.conf * 100).toFixed(0)}% ${d.dist.toFixed(1)}m`;
+    const txt = `${tr(d.label)} ${(d.conf * 100).toFixed(0)}% ${d.dist.toFixed(1)}m`;
     g.font = `${Math.max(9, Math.round(12 * scale))}px sans-serif`;
     const tw = g.measureText(txt).width + 6;
     g.fillStyle = col; g.fillRect(x0, Math.max(0, y0 - 15 * scale), tw, 15 * scale);

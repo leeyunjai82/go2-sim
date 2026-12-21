@@ -4,6 +4,7 @@
 // 치수는 모두 시뮬 값. 실기가 통과할 수 있는 단 높이/틈/사다리는 확인 필요.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { onLang, tr } from './i18n.js';
 import { applyTexture, weather, worldUV } from './textures.js';
 
 const YA = 0.4, YB = 5.6, HALF = 1.0; // 차로 중심 y, 차로 반폭
@@ -36,12 +37,17 @@ function board(W, text, x, y, phi) {
   const cv = document.createElement('canvas');
   cv.width = 384; cv.height = 112;
   const g = cv.getContext('2d');
-  g.fillStyle = '#1b2733'; g.fillRect(0, 0, 384, 112);
-  g.strokeStyle = '#ffd23b'; g.lineWidth = 8; g.strokeRect(4, 4, 376, 104);
-  g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = '700 50px "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
-  g.fillText(text, 192, 58);
   const tex = new THREE.CanvasTexture(cv);
+  const draw = () => {
+    g.fillStyle = '#1b2733'; g.fillRect(0, 0, 384, 112);
+    g.strokeStyle = '#ffd23b'; g.lineWidth = 8; g.strokeRect(4, 4, 376, 104);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 50px "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
+    g.fillText(tr(text), 192, 58, 350);
+    tex.needsUpdate = true;
+  };
+  draw();
+  onLang(draw);
   tex.colorSpace = THREE.SRGBColorSpace;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.35), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide }));
   m.rotation.order = 'ZXY';

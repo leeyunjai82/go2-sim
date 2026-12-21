@@ -1,6 +1,7 @@
 """unitree_mujoco 의 Go2 OBJ 메시를 PiDog 웹 시뮬용 단일 GLB 로 변환 (형상 보존 데시메이션).
 
 사용법:
+  pip install numpy trimesh scipy meshoptimizer
   python tools/convert_meshes.py <unitree_mujoco/unitree_robots/go2/assets> web/assets/pidog.glb
 
 - 얇은 외피(base_4)는 강하게 줄이면 면이 찢어지므로 메시별 목표 면 수를 따로 둔다.
@@ -13,15 +14,15 @@
 import sys
 from pathlib import Path
 
-import fast_simplification
+import meshoptimizer
 import numpy as np
 import trimesh
 
 # 메시 이름: 목표 면 수 (None = 원본 유지)
 TARGETS = {
     "base_0": 6000, "base_1": None, "base_2": None, "base_3": None, "base_4": None,
-    "hip_0": 6000, "hip_1": 6000, "thigh_0": 6000, "thigh_1": 5000,
-    "thigh_mirror_0": 6000, "thigh_mirror_1": 5000,
+    "hip_0": 9000, "hip_1": 9000, "thigh_0": 9000, "thigh_1": 7000,
+    "thigh_mirror_0": 9000, "thigh_mirror_1": 7000,
     "calf_0": None, "calf_1": None, "calf_mirror_0": None, "calf_mirror_1": None, "foot": None,
 }
 
@@ -83,6 +84,15 @@ def strip_lettering(name, v, f):
         print(f"  base_4 글자 조각 제거: {int(drop.sum())} / {len(f)}")
         return f[~drop]
     return f
+
+
+def simplify(v, f, target):
+    """면 수 줄이기. 얇은 껍질이 겹친 형상이라 경계를 보존하는 meshoptimizer 를 쓴다(다른 방식은 면이 사라져 구멍이 남)."""
+    v = np.ascontiguousarray(v, dtype=np.float32)
+    idx = np.ascontiguousarray(f.reshape(-1), dtype=np.uint32)
+    dst, err = np.zeros_like(idx), np.zeros(1, np.float32)
+    n = meshoptimizer.simplify(dst, idx, v, len(idx), len(v), v.strides[0], target * 3, 0.02, 0, err)
+    return dst[:n].reshape(-1, 3).astype(np.int32)
 
 
 def fit_side_surface(v, sign, xr, zr):
@@ -165,7 +175,7 @@ def main():
             base4_v = v.astype(np.float64)
         f = strip_lettering(name, v, f)
         if target and len(f) > target:
-            v, f = fast_simplification.simplify(v, f, target_reduction=1.0 - target / len(f), agg=1)
+            f = simplify(v, f, target)
         out = trimesh.Trimesh(vertices=v, faces=f, process=True)
         out.remove_unreferenced_vertices()
         total_out += len(out.faces)

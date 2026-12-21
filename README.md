@@ -81,6 +81,7 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 | 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(방향키), SDK 외부 제어 |
 | 텍스처 | `web/assets/textures/` 에 이미지를 넣으면 자동 적용 (없으면 코드 생성 텍스처). 목록·프롬프트는 [docs/asset_prompts.md](docs/asset_prompts.md) |
 | 3D 모델 | 사람(애니메이션: 걷기·뛰기·대기·웅크림·쓰러짐, 손들기·손흔들기), 승용차 5종, 벤치는 CC0 모델 (`web/assets/models/`). 파일이 없으면 코드 생성 모델로 대체. 지게차는 코드 생성 모델 |
+| 언어 | 상단 `EN`/`한국어` 버튼 또는 `?lang=ko\|en`. 선택은 저장됨. 문구는 `web/js/i18n.js` 표에 추가 |
 | 화질 | `높음`: 요철(normal) 맵, 구석 음영(AO), 풍화 얼룩, 잔디 잎, 자동차 투명 코팅, 4096 그림자. `낮음`: 저사양·휴대폰용. 시나리오 칸의 `화질` 또는 `?quality=high\|low` 로 선택(기본은 자동). `높음` 에서 약 22 fps 미만이 계속되면 효과를 단계적으로 끔 |
 | 물리 | Rapier 3D(WASM). 중력, 벽·난간·사람과 충돌, 콘·낙하 상자(동적 강체) 밀기/넘어뜨리기. 모서리에서 떨어지거나 세게 밀리면 넘어지고(동적 강체), `RecoveryStand` 또는 자동 복구(`AutoRecoverySet`)로 일어남. `?physics=0` 이면 2D 충돌로 동작 |
 | 계단/경사 | 탱크 설비 북쪽 점검 데크(높이 1.05 m): 동쪽 계단 7단(단 0.15 m × 0.30 m), 북쪽 경사로(약 10°), 남쪽은 난간 없는 모서리. 사무동 정문 단상 계단 3단. 발 디딤 탐색(단 모서리 회피), 지형 기울기에 맞춘 몸체 자세, 계단 모드(감속·발 높이 11 cm). 보안 순찰 경로에 포함 |
@@ -129,6 +130,7 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 없음, three.js r170 동봉)
   js/robot.js           기구학(FK/IK), trot 보행, 발 디딤/지형 자세, 넘어짐·복구, Sport API 상태기계
   js/physics.js         물리 엔진 (Rapier): 정적 충돌체, 동적 소품, 캐릭터 컨트롤러, 넘어짐 강체
+  js/i18n.js            화면 한/영 전환
   js/gfx.js             화질 설정 (높음/낮음)
   js/post.js            후처리: 구석 음영, 톤매핑
   js/foliage.js         나무/덤불/잔디

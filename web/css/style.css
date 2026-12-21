@@ -17,6 +17,7 @@ button:hover { border-color: #3a4656; background: #253040; }
 button.on, button.primary { background: var(--acc); color: #04140f; border-color: var(--acc); font-weight: 600; }
 button.danger { color: #ff9b9b; }
 button.ghost { background: transparent; }
+#topbar button.ghost { background: rgba(10,13,18,.75); white-space: nowrap; }
 button.tiny { padding: 1px 6px; font-size: 11px; float: right; }
 code { background: #0b0e12; padding: 1px 4px; border-radius: 4px; font-size: 11px; }
 

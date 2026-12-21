@@ -1,3 +1,4 @@
+import './i18n.js'; // 화면 문구 한/영 전환
 import { CFG, MODE, SIM } from './config.js';
 import * as THREE from 'three';
 import { GFX, setQuality } from './gfx.js';

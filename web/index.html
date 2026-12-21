@@ -22,6 +22,7 @@
         <button data-cam="orbit">자유 시점</button>
         <button data-cam="top">탑뷰</button>
       </div>
+      <button id="btnLang" class="ghost" data-nolang>EN</button>
       <button id="btnHelp" class="ghost">도움말</button>
     </div>
     <div id="banner" class="hidden"></div>
@@ -35,14 +36,14 @@
     </div>
     <div id="help" class="hidden">
       <h3>조작</h3>
-      <p><b>↑/↓ 또는 W/S</b> 전·후진 · <b>←/→ 또는 A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지</p>
-      <p>방향키 입력은 <code>SportClient.Move(vx, vy, vyaw)</code> 와 같은 요청(api_id 1008, parameter <code>{"x","y","z"}</code>)으로 20 Hz 전송, 떼면 StopMove(1003).
+      <p data-i18n="help.keys"><b>↑/↓ 또는 W/S</b> 전·후진 · <b>←/→ 또는 A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지</p>
+      <p data-i18n="help.move">방향키 입력은 <code>SportClient.Move(vx, vy, vyaw)</code> 와 같은 요청(api_id 1008, parameter <code>{"x","y","z"}</code>)으로 20 Hz 전송, 떼면 StopMove(1003).
         'DDS 경유' 로 <code>bridge/pidog_teleop_relay.py</code> 에 연결하면 실제 DDS 를 거쳐 시뮬 또는 실기(<code>--target real</code>)를 움직입니다.</p>
-      <p>미니맵 클릭 또는 3D 바닥 더블클릭: 해당 지점으로 이동 (A* 경로)</p>
+      <p data-i18n="help.goto">미니맵 클릭 또는 3D 바닥 더블클릭: 해당 지점으로 이동 (A* 경로)</p>
       <h3>SDK 연결</h3>
-      <p><code>python bridge/pidog_sim_bridge.py</code> 실행 후 오른쪽 패널에서 연결. 클라이언트는
+      <p data-i18n="help.sdk"><code>python bridge/pidog_sim_bridge.py</code> 실행 후 오른쪽 패널에서 연결. 클라이언트는
         <code>ChannelFactoryInitialize(1, "lo")</code> 로 실기와 같은 <code>SportClient</code>/<code>VideoClient</code> 사용.</p>
-      <p class="dim">탭이 백그라운드로 가면 브라우저가 시뮬 루프를 멈춥니다. SDK 테스트 중에는 창을 띄워 두세요.</p>
+      <p class="dim" data-i18n="help.tab">탭이 백그라운드로 가면 브라우저가 시뮬 루프를 멈춥니다. SDK 테스트 중에는 창을 띄워 두세요.</p>
       <button id="btnHelpClose">닫기</button>
     </div>
     <div id="loading">PiDog 모델 로딩 중...</div>
