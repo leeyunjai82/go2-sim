@@ -435,11 +435,14 @@ export class World {
     // 외부 이미지: 낮 텍스처가 있으면 교체. 야간 마스크가 없으면 발광 끔 (배치가 달라 코드 마스크와 안 맞음)
     applyTexture(mat, 'office_day', {
       normal: 1,
-      onLoad: () => applyTexture(mat, 'office_night', { prop: 'emissiveMap', onMissing: () => { mat.emissive.set(0x000000); } }),
+      onLoad: () => {
+        applyTexture(mat, 'office_night', { prop: 'emissiveMap', onMissing: () => { mat.emissive.set(0x000000); } });
+        // 반사용 외벽은 반드시 office_day 다음에 (먼저 받으면 덮어써짐)
+        if (GFX.normals) loadTexture('office_glass').then((t) => { if (t) { mat.map = t; mat.needsUpdate = true; } });
+      },
     });
     if (GFX.normals) { // 유리창만 매끈하게: 하늘이 비침
       for (const prop of ['roughnessMap', 'metalnessMap']) applyTexture(mat, 'office_r', { prop, onLoad: () => { mat.roughness = 1; mat.metalness = 1; } });
-      loadTexture('office_glass').then((t) => { if (t) { mat.map = t; mat.needsUpdate = true; } });
     }
     this.box((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, H, mat, { kind: 'building' });
     this.box((x0 + x1) / 2, y0 - 1.5, 8, 3, 0.3, M.wallBlue, { z0: 3.2, collide: false, occlude: false, kind: 'canopy' });
