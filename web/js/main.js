@@ -8,6 +8,7 @@ import { Autonomy, AUTO_LABEL } from './behavior.js';
 import { SCENARIOS } from './scenarios.js';
 import { BridgeClient } from './bridge.js';
 import { Teleop } from './teleop.js';
+import { preloadModels } from './models.js';
 
 const $ = (id) => document.getElementById(id);
 const MODE_NAME = Object.fromEntries(Object.entries(MODE).map(([k, v]) => [v, k]));
@@ -26,6 +27,7 @@ class App {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.camMode = 'follow';
 
+    await preloadModels(); // 사람/차량 CC0 모델 (없으면 절차적 모델)
     this.world = new World(this.scene);
     this.robot = new PiDog(this.scene, this.world);
     await this.robot.load('assets/pidog.glb');

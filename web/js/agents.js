@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { planPath } from './nav.js';
 import { SIM } from './config.js';
 import { applyTexture } from './textures.js';
+import { makeHumanModel } from './models.js';
 
 let NEXT_ID = 1;
 const ROLE_STYLE = {
@@ -75,8 +76,11 @@ export class Person {
     this.role = role;
     this.world = world;
     this.style = ROLE_STYLE[role];
-    this.parts = makeHuman(this.style);
-    this.obj = this.parts.g;
+    // CC0 인체 모델(assets/models/human.glb)이 있으면 사용, 없으면 절차적 모델
+    this.model = makeHumanModel(role);
+    this.parts = this.model ? null : makeHuman(this.style);
+    this.obj = this.model ? this.model.root : this.parts.g;
+    this.anim = null;
     this.obj.position.set(x, y, 0);
     this.yaw = Math.random() * Math.PI * 2;
     scene.add(this.obj);
@@ -171,6 +175,7 @@ export class Person {
   }
 
   _animate(dt, moving) {
+    if (this.model) { this._animateModel(dt, moving); return; }
     const P = this.parts;
     this.obj.rotation.set(0, 0, this.yaw);
     P.pelvis.rotation.set(0, 0, 0);
@@ -210,7 +215,62 @@ export class Person {
     P.pelvis.position.z = 0.86 + (moving ? 0.025 * Math.abs(c) : 0);
   }
 
+  /** 모델 애니메이션: 클립 선택(교차 페이드) + 손들기/손흔들기는 팔 뼈를 직접 회전 */
+  _animateModel(dt, moving) {
+    const M = this.model, A = M.actions;
+    this.obj.rotation.set(0, 0, this.yaw);
+    let want = 'Idle', hold = null, rate = 1;
+    if (this.pose === 'lie') { want = 'Death'; hold = A.Death ? A.Death.getClip().duration : 0; }
+    else if (this.pose === 'sit') { want = 'Working'; hold = 1.9; }
+    else if (moving) { want = this.speed > 1.3 ? 'Run' : 'Walk'; rate = want === 'Run' ? this.speed / 3.2 : this.speed / 1.25; }
+    if (!A[want]) want = 'Idle';
+    if (this.anim !== want) {
+      const next = A[want];
+      next.reset();
+      next.enabled = true;
+      next.setEffectiveWeight(1);
+      if (hold != null) { next.time = Math.min(hold, next.getClip().duration - 1e-3); next.paused = true; }
+      next.play();
+      const prev = this.anim && A[this.anim];
+      if (prev && hold == null) next.crossFadeFrom(prev, 0.25, false);
+      else if (prev) prev.stop();
+      this.anim = want;
+    }
+    A[want].timeScale = rate;
+    M.mixer.update(dt);
+    // 손들기/손흔들기: 클립 결과 위에서 팔 뼈를 월드 기준 목표 방향으로 돌린다
+    const up = this.pose === 'hands_up';
+    const wave = this.pose === 'sit' && this.state === 'found';
+    if (!up && !wave) return;
+    this.obj.updateMatrixWorld(true);
+    const B = M.bones, cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    const left = new THREE.Vector3(-sy, cy, 0), fwd = new THREE.Vector3(cy, sy, 0), Z = new THREE.Vector3(0, 0, 1);
+    const dir = (side, a, b, c) => new THREE.Vector3().addScaledVector(Z, a).addScaledVector(left, side * b).addScaledVector(fwd, c).normalize();
+    if (up) {
+      for (const [n, k] of [['Left', 1], ['Right', -1]]) {
+        aimBone(B[`${n}Arm`], B[`${n}ForeArm`], dir(k, 1, 0.5, 0.1));
+        aimBone(B[`${n}ForeArm`], B[`${n}Hand`], dir(k, 1, 0.1, 0.05));
+      }
+    } else {
+      const w = Math.sin(SIM.now * 7);
+      aimBone(B.RightArm, B.RightForeArm, dir(-1, 0.8, 0.6, 0.2));
+      aimBone(B.RightForeArm, B.RightHand, dir(-1, 1, 0.6 * w, 0.1));
+    }
+  }
+
   dispose() { this.scene.remove(this.obj); }
+}
+
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
+/** bone 에서 child 로 가는 방향이 월드 방향 target 이 되도록 bone 을 회전 */
+function aimBone(bone, child, target) {
+  if (!bone || !child) return;
+  const d = child.getWorldPosition(_v2).sub(bone.getWorldPosition(_v1)).normalize();
+  _q3.setFromUnitVectors(d, target);
+  bone.getWorldQuaternion(_q1);
+  bone.parent.getWorldQuaternion(_q2).invert();
+  bone.quaternion.copy(_q2.multiply(_q3.multiply(_q1)));
+  bone.updateMatrixWorld(true);
 }
 
 // ---------------------------------------------------------------- anomalies

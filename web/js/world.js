@@ -2,7 +2,10 @@
 // 장애물은 모두 회전 박스(OBB)로 관리 -> 충돌, 카메라 가림 판정, 내비게이션 격자에 공통 사용.
 import * as THREE from 'three';
 import { applyTexture, boxWorldUV, loadTexture } from './textures.js';
+import { carKinds, makeBenchModel, makeCarModel } from './models.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+const BENCH_YAW = Math.PI; // 벤치 모델 원본 정면(-y) 을 +y 로
 const rnd = (() => { let s = 12345; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
 
 function canvasTex(w, h, draw, repeat = [1, 1]) {
@@ -309,11 +312,50 @@ export class World {
     for (let i = 0; i < stack; i++) this.box(x, y, 1.0, 0.9, 0.5, i % 2 ? M.boxDark : M.box, { z0: 0.15 + i * 0.5, collide: false, occlude: true, kind: 'pallet' });
   }
 
+  /** 카운터밸런스 지게차 (절차적, 재질별 병합 -> draw call 3). 로컬 +x 가 포크 방향 */
   _forklift(x, y, rot) {
-    const M = this.mats;
-    this.box(x, y, 2.2, 1.1, 1.3, M.yellow, { rot, kind: 'forklift' });
-    this.box(x - 0.3, y, 1.2, 1.0, 1.0, M.glass, { rot, z0: 1.3, collide: false, kind: 'forklift' });
-    this.box(x + 1.3, y, 0.1, 0.9, 2.4, M.metal, { rot, kind: 'forklift' });
+    const parts = { body: [], dark: [], steel: [] };
+    const box = (k, x0, x1, y0, y1, z0, z1) => {
+      parts[k].push(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2));
+    };
+    const wheel = (px, py, r, w) => parts.dark.push(new THREE.CylinderGeometry(r, r, w, 16).translate(px, py, r));
+    box('body', -1.0, 0.95, -0.53, 0.53, 0.25, 0.8);     // 섀시
+    box('body', -1.12, -0.55, -0.55, 0.55, 0.3, 1.15);   // 카운터웨이트
+    box('body', 0.45, 0.95, -0.45, 0.45, 0.8, 1.15);     // 계기판
+    box('dark', -0.65, -0.2, -0.25, 0.25, 0.8, 0.93);    // 시트
+    box('dark', -0.7, -0.6, -0.25, 0.25, 0.93, 1.35);    // 등받이
+    box('dark', 0.42, 0.48, -0.03, 0.03, 1.15, 1.45);    // 조향축
+    parts.dark.push(new THREE.TorusGeometry(0.14, 0.02, 6, 16).rotateY(-0.9).translate(0.38, 0, 1.47)); // 핸들
+    for (const px of [0.75, -0.85]) for (const py of [-0.5, 0.5]) box('dark', px - 0.03, px + 0.03, py - 0.03, py + 0.03, 0.8, 2.15); // 가드 기둥
+    box('dark', -0.9, 0.8, -0.53, 0.53, 2.15, 2.2);      // 가드 지붕
+    for (const py of [-0.33, 0.33]) box('steel', 1.08, 1.16, py - 0.05, py + 0.05, 0.1, 2.45); // 마스트 레일
+    box('steel', 1.08, 1.16, -0.38, 0.38, 2.35, 2.43);   // 마스트 상부
+    box('steel', 1.17, 1.22, -0.48, 0.48, 0.12, 0.62);   // 캐리지
+    for (const py of [-0.3, 0.3]) {
+      box('steel', 1.22, 2.27, py - 0.05, py + 0.05, 0.04, 0.09); // 포크
+      box('steel', 1.22, 1.27, py - 0.05, py + 0.05, 0.04, 0.6);
+    }
+    wheel(0.6, -0.46, 0.3, 0.22); wheel(0.6, 0.46, 0.3, 0.22);
+    wheel(-0.75, -0.46, 0.25, 0.2); wheel(-0.75, 0.46, 0.25, 0.2);
+    const mats = {
+      body: this.mats.yellow,
+      dark: new THREE.MeshStandardMaterial({ color: 0x1e1f22, roughness: 0.7 }),
+      steel: new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.45, metalness: 0.6 }),
+    };
+    const g = new THREE.Group();
+    for (const k of Object.keys(parts)) {
+      const m = new THREE.Mesh(mergeGeometries(parts[k]), mats[k]);
+      m.castShadow = true; m.receiveShadow = true;
+      g.add(m);
+    }
+    g.position.set(x, y, 0);
+    g.rotation.z = rot;
+    this.scene.add(g);
+    const c = Math.cos(rot), s = Math.sin(rot);
+    const at = (lx, ly) => ({ cx: x + c * lx - s * ly, cy: y + s * lx + c * ly });
+    this.obstacles.push({ ...at(-0.08, 0), hx: 1.06, hy: 0.56, rot, z0: 0, z1: 2.2, occlude: true, collide: true, kind: 'forklift' });
+    this.obstacles.push({ ...at(1.17, 0), hx: 0.1, hy: 0.5, rot, z0: 0, z1: 2.45, occlude: true, collide: true, kind: 'forklift' });
+    this.obstacles.push({ ...at(1.75, 0), hx: 0.53, hy: 0.36, rot, z0: 0, z1: 0.1, occlude: false, collide: true, kind: 'forklift' });
   }
 
   _office() {
@@ -403,6 +445,20 @@ export class World {
   }
 
   _car(x, y, rot, color) {
+    const kinds = carKinds();
+    if (kinds.length) {
+      const kind = kinds[Math.floor(rnd() * kinds.length)];
+      const L = kind === 'Van' ? 4.9 : 4.5;
+      const m = makeCarModel(kind, color, L, 1.95);
+      const g = m.group;
+      g.position.set(x, y, 0);
+      g.rotation.z = rot;
+      this.scene.add(g);
+      const [, W, H] = m.size;
+      this.obstacles.push({ cx: x, cy: y, hx: L / 2, hy: W / 2, rot, z0: 0, z1: H, occlude: true, collide: true, kind: 'car' });
+      this.detectables.push({ obj: g, cls: 'car', size: [L, W, H], label: 'car' });
+      return;
+    }
     const body = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.6 });
     const g = new THREE.Group();
     const lower = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.8, 0.8), body);
@@ -472,7 +528,12 @@ export class World {
     }
     this.plane(18, -28.2, 68, -25.8, new THREE.MeshStandardMaterial({ color: 0xb8a27a, roughness: 1 }), 0.009);
     for (const x of [28, 40, 52]) {
-      this.box(x, -29, 1.8, 0.5, 0.45, M.pallet, { kind: 'bench', occlude: false });
+      const b = makeBenchModel();
+      if (!b) { this.box(x, -29, 1.8, 0.5, 0.45, M.pallet, { kind: 'bench', occlude: false }); continue; }
+      b.group.position.set(x, -29, 0);
+      b.group.rotation.z = BENCH_YAW; // 앉는 쪽이 산책로(+y) 를 보게
+      this.scene.add(b.group);
+      this.obstacles.push({ cx: x, cy: -29, hx: b.size[0] / 2, hy: b.size[1] / 2, rot: 0, z0: 0, z1: b.size[2], occlude: false, collide: true, kind: 'bench' });
     }
     // 외곽 수목
     for (let x = -66; x <= 66; x += 7) { tree(x, 47.5 + rnd(), 1.1); }

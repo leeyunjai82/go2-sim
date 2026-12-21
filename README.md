@@ -80,6 +80,7 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 | 시나리오 | 야간 보안 순찰(침입자 무작위 출현 → 탐지·접근·경고·확보), 물류창고 이상 점검(화재/누유/낙하물, 작업자는 인가 인원), 공원 실종자 수색, 자유 주행 |
 | 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(방향키), SDK 외부 제어 |
 | 텍스처 | `web/assets/textures/` 에 이미지를 넣으면 자동 적용 (없으면 코드 생성 텍스처). 목록·프롬프트는 [docs/asset_prompts.md](docs/asset_prompts.md) |
+| 3D 모델 | 사람(애니메이션: 걷기·뛰기·대기·웅크림·쓰러짐, 손들기·손흔들기), 승용차 5종, 벤치는 CC0 모델 (`web/assets/models/`). 파일이 없으면 코드 생성 모델로 대체. 지게차는 코드 생성 모델 |
 | 카메라 | 전방 카메라 PiP + 탐지 박스, `GetImageSample` 로 640×360 JPEG 제공 |
 | 탐지 | 웹 내장 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영). 실제 신경망 탐지는 클라이언트에서 카메라 프레임으로 수행 (예제 04) |
 
@@ -128,12 +129,14 @@ web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 �
   js/bridge.js          브리지 WebSocket 클라이언트
   js/teleop.js          방향키 조종 (SportClient 요청 형식, 시뮬 직접 / DDS 릴레이)
   js/textures.js        외부 텍스처 이미지 로더
+  js/models.js          외부 3D 모델(CC0) 로더: 사람/차량/벤치
   assets/textures/      텍스처 이미지 (선택, docs/asset_prompts.md)
+  assets/models/        3D 모델 (CC0, 출처는 assets/models/LICENSES.md)
 bridge/pidog_sim_bridge.py    DDS ↔ WebSocket 브리지 (시뮬 쪽 서버)
 bridge/pidog_teleop_relay.py  방향키 릴레이 (WebSocket → DDS SportClient, 시뮬/실기)
 docs/asset_prompts.md   텍스처 이미지 생성 프롬프트와 저장 위치
 examples/               unitree_sdk2py 클라이언트 예제 (실기 동일 코드)
-tools/convert_meshes.py unitree_mujoco Go2 OBJ → GLB 변환
+tools/convert_meshes.py unitree_mujoco Go2 OBJ → GLB 변환 (원본 제품 글자 제거, PiDog 명판 추가)
 ```
 
 메시 재생성:
@@ -147,4 +150,5 @@ python tools/convert_meshes.py unitree_mujoco/unitree_robots/go2/assets web/asse
 
 - 로봇 메시·기구학 파라미터: unitree_mujoco (BSD-3-Clause, `web/assets/LICENSE-unitree_mujoco.txt`)
 - three.js r170 (MIT, `web/vendor/three/LICENSE`)
+- 3D 모델: Quaternius Animated Human, Rgsdev Free Low Poly Vehicles Pack, Poly Haven Painted Wooden Bench — 모두 CC0 (`web/assets/models/LICENSES.md`)
 - YOLOv8 가중치는 포함하지 않음 (AGPL-3.0)
