@@ -58,6 +58,9 @@ class App {
         const p = Object.keys(ev.param || {}).length ? ` ${JSON.stringify(ev.param)}` : '';
         this.log(ev.source === 'sdk' ? 'sdk' : 'mode', `${ev.source === 'sdk' ? 'SDK' : 'UI'} → ${ev.api}${p}${ev.code ? ` (code ${ev.code})` : ''}`);
       }
+      if (ev.type === 'climb') {
+        this.log('info', { up: '사다리 오르기 시작', down: '사다리 내려가기 시작', top: '사다리 위 도착', bottom: '사다리 아래 도착' }[ev.state]);
+      }
       if (ev.type === 'fall') {
         const where = `(${this.robot.pos.x.toFixed(1)}, ${this.robot.pos.y.toFixed(1)})`;
         if (ev.state === 'start') this.log('warn', `로봇 넘어짐 ${where} — RecoveryStand 필요`);
@@ -104,7 +107,8 @@ class App {
     this.robot.q = this.robot.q.map((_, i) => CFG.poseLie[i % 3]);
     this.robot.mode = MODE.LIE_DOWN;
     this.robot.ctrl = 'joint'; this.robot.gait = null;
-    this.robot.teleport(d.x, d.y + 0.15, d.yaw);
+    if (sc.start) this.robot.teleport(sc.start.x, sc.start.y, sc.start.yaw);
+    else this.robot.teleport(d.x, d.y + 0.15, d.yaw);
     this.robot.soc = 100;
     sc.setup(this);
     this.auto.route = sc.route;
@@ -171,6 +175,7 @@ class App {
   }
 
   onCheckpoint() {}
+  onCourseDone(cs) { if (this.scenario.onCourseDone) this.scenario.onCourseDone(this, cs); }
   onEngage(tg) {
     if (tg.cls !== 'person') this.log('info', `현장 확인: ${tg.label} (${tg.position.x.toFixed(1)}, ${tg.position.y.toFixed(1)}) — 관제 보고`, { quiet: true });
   }
@@ -212,6 +217,11 @@ class App {
       };
     }
     $('btnDeck').onclick = () => this.auto.setMode('goto', { x: -16, y: -13.8 });
+    $('courseSel').innerHTML = `<option value="-1">전체 코스</option>${this.world.course.map((c, i) => `<option value="${i}">${i + 1} ${c.name}</option>`).join('')}`;
+    $('btnCourse').onclick = () => {
+      const k = +$('courseSel').value;
+      this.auto.setMode('course', k < 0 ? {} : { leg: k, only: true });
+    };
     $('autoRecovery').onchange = (e) => this.teleop.request(SPORT_ID.AutoRecoverySet, { data: e.target.checked });
     if (!this.physics) $('physBtns').querySelectorAll('button[data-push]').forEach((b) => { b.disabled = true; });
     for (const b of $('camModes').querySelectorAll('button')) {
@@ -341,7 +351,7 @@ class App {
     // 높이 지형 (데크/계단/경사로)
     for (const t of this.world.terrain) {
       const [ax, ay] = this._w2m(t.x0, t.y1), [bx, by] = this._w2m(t.x1, t.y0);
-      g.fillStyle = t.type === 'box' ? '#5d6878' : t.type === 'stairs' ? '#8a93a3' : '#737d8c';
+      g.fillStyle = t.type === 'box' ? '#5d6878' : t.type === 'stairs' ? '#8a93a3' : t.type === 'ramp' ? '#737d8c' : '#8b7a60';
       g.fillRect(ax, ay, bx - ax, by - ay);
     }
     for (const o of this.world.obstacles) {
@@ -424,7 +434,7 @@ class App {
     ];
     $('physStatus').textContent = !this.physics ? '물리 엔진 없음 (간이 충돌)'
       : r.fallen ? (r.fall && r.fall.rec ? '복구 중...' : r.fall && r.fall.settled ? '넘어짐 — RecoveryStand 대기' : '넘어지는 중')
-        : `지면 ${r.groundRef.toFixed(2)} m${r.onStair ? ' · 계단 모드 (감속, 발 높이 11 cm)' : ''}${r.blocked ? ' · 충돌' : ''}`;
+        : `지면 ${r.groundRef.toFixed(2)} m${r.climb ? ` · 사다리 등반 (가로대 ${Math.round(Math.min(Math.max(r.climb.s / r.climb.L.gap, 0), r.climb.L.n))}/${r.climb.L.n})` : r.care ? ` · ${r.care.label} (감속 ${r.care.vx} m/s, 발 높이 ${(r.care.raise * 100).toFixed(0)} cm)` : ''}${r.blocked ? ' · 충돌' : ''}`;
     $('autoRecovery').checked = r.autoRecovery;
     $('state').innerHTML = kv.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
     $('socBar').style.width = `${r.soc}%`;
@@ -468,6 +478,7 @@ class App {
   /** 렌더링을 제외한 시뮬레이션 1스텝 (테스트에서 빠르게 돌릴 때도 사용) */
   simStep(dt) {
     SIM.now += dt;
+    this.world.updateTerrain(dt, this.robot);
     this.auto.update(dt, this.perception.detections);
     this.robot.update(dt);
     for (const a of this.agents) a.update(dt, this.robot);

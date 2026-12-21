@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CFG, LEGS, MODE, GAIT } from './config.js';
+import { ladderPoint, ladderSnap } from './course.js';
 
 const SIDE = { FR: -1, FL: 1, RR: -1, RL: 1 };
 const IS_FRONT = { FR: true, FL: true, RR: false, RL: false };
@@ -32,6 +33,15 @@ export const RPC_ERR_SERVER_API_NOT_IMPL = 3203; // unitree_sdk2py/rpc/internal.
 
 // 넘어진 상태에서 받는 API (나머지는 무시)
 const FALLEN_OK = new Set(['RecoveryStand', 'Damp', 'StopMove', 'SpeedLevel', 'AutoRecoverySet', 'AutoRecoveryGet', 'SwitchJoystick', 'SwitchAvoidMode']);
+
+// 사다리 등반 중 받는 API (Damp 는 힘이 풀려 떨어짐)
+const CLIMB_OK = new Set(['Move', 'StopMove', 'Damp', 'SpeedLevel', 'AutoRecoverySet', 'AutoRecoveryGet', 'SwitchJoystick', 'SwitchAvoidMode']);
+// 사다리 등반 (시뮬 전용 동작. 점 접촉 발의 실기 Go2 가 사다리를 오를 수 있다는 근거는 없음 — 확인 필요)
+const CLIMB = { v: 0.2, T: 1.0, swing: 0.24, lift: 0.07, h: 0.3, engage: 0.5 };
+const CLIMB_PHASE = { FR: 0, RL: 0.25, FL: 0.5, RR: 0.75 }; // 한 발씩 옮김 (항상 세 발 지지)
+const HIP_X = 0.1934;
+const LEG_REACH = Math.sqrt(CFG.thighLen ** 2 + CFG.calfLen ** 2 + 2 * CFG.thighLen * CFG.calfLen * Math.cos(CFG.limits.calf[1])) - 0.001; // calf 관절 한계에서의 최대 다리 길이 [m]
+const FOOT_SHIFT = [0, -0.04, 0.04, -0.08, 0.08, -0.12, 0.12, -0.16, 0.16, -0.2, 0.2]; // 발 디딤 후보 [m]
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (s) => s * s * (3 - 2 * s);
@@ -129,7 +139,7 @@ export class PiDog {
     this.dq = new Array(12).fill(0);
     this.tau = new Array(12).fill(0);
 
-    this.ctrl = 'joint';           // joint | loco | lowlevel | fallen
+    this.ctrl = 'joint';           // joint | loco | climb | lowlevel | fallen
     this.mode = MODE.LIE_DOWN;
     this.gaitType = GAIT.IDLE;
     this.progress = 0;
@@ -159,7 +169,10 @@ export class PiDog {
     this.vz = 0;                   // 단차 낙하 속도
     this.terrP = 0; this.terrR = 0; // 지형 기울기에 맞춘 pitch/roll
     this.footGround = [0, 0, 0, 0];
-    this.onStair = false;
+    this.care = null;              // 현재 감속 구간 (world.careZones) 또는 null
+    this.climb = null;             // 사다리 등반 상태
+    this._fv = new THREE.Vector3(); this._fk = new THREE.Vector3(); this._fq = [0, 0, 0];
+    this.drop = 0;                 // 낮은 디딤에 다리가 닿도록 몸통을 낮춘 양 [m]
     this.fall = null;              // 넘어짐 상태 {t, still, settled, rec, recoverReq}
 
     this.anim = null;
@@ -292,13 +305,15 @@ export class PiDog {
     if (!name) return { code: RPC_ERR_SERVER_API_NOT_IMPL };
     if (this.ctrl === 'lowlevel' && apiId !== 1001) return { code: 0 }; // sport 모드 해제 중
     if (this.ctrl === 'fallen' && !FALLEN_OK.has(name)) return { code: 0 }; // 넘어진 동안은 복구 명령만 받음
+    if (this.ctrl === 'climb' && !CLIMB_OK.has(name)) return { code: 0 }; // 사다리 위에서는 이동/정지만
     const standingModes = [MODE.IDLE, MODE.BALANCE_STAND, MODE.POSE, MODE.LOCOMOTION, MODE.JOINT_LOCK];
     const isStanding = standingModes.includes(this.mode) && !this.anim;
     const ev = { type: 'sport', api: name, apiId, param, source };
     let code = 0, data;
     switch (name) {
       case 'Damp':
-        if (this.ctrl !== 'fallen') this._toJoint(DAMP_Q, 0.7, [1, 1, 1, 1], MODE.DAMPING, null, (s) => s * s);
+        if (this.ctrl === 'climb' && this.phys) this._fallFromLadder(0.3);
+        else if (this.ctrl !== 'fallen') this._toJoint(DAMP_Q, 0.7, [1, 1, 1, 1], MODE.DAMPING, null, (s) => s * s);
         break;
       case 'BalanceStand':
         if (isStanding) this._enterLoco(MODE.BALANCE_STAND);
@@ -328,9 +343,9 @@ export class PiDog {
         break;
       }
       case 'Move':
-        if (isStanding || this.ctrl === 'loco') {
+        if (isStanding || this.ctrl === 'loco' || this.ctrl === 'climb') {
           this.cmd = { vx: +param.x || 0, vy: +param.y || 0, wz: +param.z || 0, t: this.time };
-          if (this.ctrl !== 'loco') this._enterLoco(MODE.LOCOMOTION);
+          if (this.ctrl !== 'loco' && this.ctrl !== 'climb') this._enterLoco(MODE.LOCOMOTION);
         }
         break;
       case 'Sit':
@@ -372,6 +387,7 @@ export class PiDog {
     this.motionMode = name;
     if (!name) {
       this._clearFall();
+      this._clearClimb();
       this.ctrl = 'lowlevel';
       this.anim = null;
       this.gait = null;
@@ -395,6 +411,11 @@ export class PiDog {
     if (this.ctrl === 'lowlevel' || this.ctrl === 'fallen') return 'ignored';
     const v = Math.hypot(vx, vy);
     if (v < 1e-3) return 'ignored';
+    if (this.ctrl === 'climb') {
+      if (v < 0.6 || !this.phys) return 'ignored';
+      this._fallFromLadder(v);
+      return 'fall';
+    }
     const strong = v >= PUSH_FALL || (this.ctrl !== 'loco' && v >= 0.6);
     if (strong && this.phys) {
       const lin = new THREE.Vector3(this.velWorld.x + vx, this.velWorld.y + vy, 0.3);
@@ -512,7 +533,7 @@ export class PiDog {
     ph.startFall(this.pos, quat, linvel, angvel);
     this.fall = { t: 0, still: 0, settled: false, rec: null, recoverReq: false };
     this.ctrl = 'fallen';
-    this.gait = null; this.anim = null; this.dance = null;
+    this.gait = null; this.anim = null; this.dance = null; this.climb = null;
     this.cmd = { vx: 0, vy: 0, wz: 0, t: -1e9 };
     this.vel = { vx: 0, vy: 0, wz: 0 };
     this.eulerCur = { r: 0, p: 0, y: 0 };
@@ -536,10 +557,12 @@ export class PiDog {
     const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(q0);
     const yaw = Math.hypot(ax.x, ax.y) > 0.2 ? Math.atan2(ax.y, ax.x) : this.yaw;
     const g = this.world.groundHeight(this.pos.x, this.pos.y);
+    // 벽/사다리에 붙어 쓰러졌으면 설 수 있는 가까운 자리로
+    const at = this.phys.findFree(this.pos.x, this.pos.y, (x, y) => this.world.groundHeight(x, y));
     f.rec = {
       t: 0, dur: 1.5, q0, yaw,
       q1: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, yaw, 'ZYX')),
-      p0: this.pos.clone(), p1: new THREE.Vector3(this.pos.x, this.pos.y, g + LIE_HEIGHT),
+      p0: this.pos.clone(), p1: new THREE.Vector3(at.x, at.y, g + LIE_HEIGHT),
     };
     this.mode = MODE.RECOVERY_STAND;
     this.phys.endFall();
@@ -606,7 +629,9 @@ export class PiDog {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     LEGS.forEach((leg, i) => {
       nominalFoot(leg, v);
-      hs[i] = W.groundHeight(this.pos.x + v.x * c - v.y * s, this.pos.y + v.x * s + v.y * c);
+      v.set(this.pos.x + v.x * c - v.y * s, this.pos.y + v.x * s + v.y * c, 0);
+      // 코스 지형에서는 실제로 디딜 자리의 높이 (틈/통나무를 건너뜀)
+      hs[i] = this.care && dt > 0 ? this._foothold(v, this.yaw, this.groundRef).z - CFG.footRadius : W.groundHeight(v.x, v.y);
     });
     const support = Math.max(...hs);
     // 한쪽 발이 낭떠러지 위에 있을 때 몸이 꺼지지 않게: 가장 높은 발 기준 0.15 m 이내
@@ -628,26 +653,199 @@ export class PiDog {
     return support;
   }
 
-  /** 발 디딤 위치: 단 모서리를 피해 평평한 곳으로 앞뒤 최대 12 cm 이동, 닿을 수 없는 높이는 몸 쪽으로 당김 */
-  _foothold(p, yaw, hRef) {
+  /**
+   * 발 디딤 위치 탐색: 진행 방향 앞뒤 최대 20 cm 안에서 비용이 가장 낮은 자리.
+   * at: {leg, x, y} 착지 시점의 다리와 몸 중심. 있으면 다리 길이/관절 한계로 닿기 어려운 자리에 벌점.
+   * 모서리(발 앞뒤 높이가 다름), 좁은 홈(틈), 좁은 턱(통나무 위)을 피하고, 닿을 수 없는 높이는 제외.
+   */
+  _foothold(p, yaw, hRef, at = null) {
     const W = this.world, c = Math.cos(yaw), s = Math.sin(yaw), e = 0.035;
-    for (const d of [0, -0.04, 0.04, -0.08, 0.08, -0.12, 0.12]) {
-      const x = p.x + c * d, y = p.y + s * d;
+    const x0 = p.x, y0 = p.y;
+    if (!W.careAt(x0, y0, 0.5)) {
+      const h = W.groundHeight(x0, y0);
+      if (Math.abs(h - hRef) <= STEP_REACH) return p.set(x0, y0, h + CFG.footRadius);
+    }
+    let best = Infinity, bx = 0, by = 0, bh = 0;
+    for (const d of FOOT_SHIFT) {
+      if (Math.abs(d) * 0.5 >= best) break;
+      const x = x0 + c * d, y = y0 + s * d;
       const h = W.groundHeight(x, y);
       if (Math.abs(h - hRef) > STEP_REACH) continue;
-      if (Math.abs(W.groundHeight(x - c * e, y - s * e) - h) > 0.01) continue;
-      if (Math.abs(W.groundHeight(x + c * e, y + s * e) - h) > 0.01) continue;
-      return p.set(x, y, h + CFG.footRadius);
+      const a = W.groundHeight(x - c * e, y - s * e) - h, b = W.groundHeight(x + c * e, y + s * e) - h;
+      const wa = W.groundHeight(x - c * 0.26, y - s * 0.26) - h, wb = W.groundHeight(x + c * 0.26, y + s * 0.26) - h;
+      let cost = Math.abs(d) * 0.5;
+      const tilt = Math.max(Math.abs(a), Math.abs(b));
+      if (tilt > 0.01) cost += 0.1 + tilt;
+      if (Math.min(wa, wb) > 0.1) cost += 0.3;          // 틈 바닥
+      if (Math.max(wa, wb) < -0.05) cost += 0.08;       // 좁은 턱 위
+      if (at) {
+        const rx = x - at.x, ry = y - at.y, ct = Math.cos(this.terrP), st = Math.sin(this.terrP);
+        const lx = rx * c + ry * s, lz = h + CFG.footRadius - (this.groundRef + this.bodyH - 0.03);
+        const v = this._fv.set(lx * ct - lz * st, -rx * s + ry * c, lx * st + lz * ct);
+        legIK(at.leg, v, this._fq);
+        cost += 3 * Math.max(0, legFK(at.leg, this._fq, this._fk).distanceTo(v) - 0.005);
+      }
+      if (cost < best) { best = cost; bx = x; by = y; bh = h; }
     }
-    // 평평한 곳이 없으면 닿을 수 있는 곳까지 몸 중심 쪽으로
-    const x0 = p.x, y0 = p.y;
-    for (let k = 0; k <= 6; k++) {
-      const t = k / 6;
-      const x = x0 + (this.pos.x - x0) * t * 0.5, y = y0 + (this.pos.y - y0) * t * 0.5;
+    if (best < Infinity) return p.set(bx, by, bh + CFG.footRadius);
+    // 닿을 수 있는 곳까지 몸 중심 쪽으로
+    for (let k = 1; k <= 8; k++) {
+      const x = x0 + (this.pos.x - x0) * k * 0.1, y = y0 + (this.pos.y - y0) * k * 0.1;
       const h = W.groundHeight(x, y);
       if (Math.abs(h - hRef) <= STEP_REACH) return p.set(x, y, h + CFG.footRadius);
     }
     return p.set(x0, y0, hRef + CFG.footRadius);
+  }
+
+  // ------------------------------------------------------------ 사다리 등반
+  /** 사다리 앞(전진) 또는 사다리 위 상판(후진)에서 방향이 맞으면 등반 시작 */
+  _tryClimb(cvx) {
+    if (Math.abs(cvx) < 0.05) return false;
+    for (const L of this.world.ladders) {
+      const c = Math.cos(L.yaw), s = Math.sin(L.yaw);
+      const rx = this.pos.x - L.x, ry = this.pos.y - L.y;
+      const u = rx * c + ry * s, side = -rx * s + ry * c;
+      if (Math.abs(side) > 0.25 || Math.abs(wrapPi(this.yaw - L.yaw)) > 0.35) continue;
+      const up = cvx > 0 && this.groundRef < 0.1 && u > -CLIMB.engage && u < -0.2;
+      const down = cvx < 0 && Math.abs(this.groundRef - L.h) < 0.1 && u - L.run < CLIMB.engage && u - L.run > 0.2;
+      if (!up && !down) continue;
+      const toS = (uu) => (up ? uu : L.len + uu - L.run);
+      this.climb = {
+        L, s: toS(u), side, v: clamp(this.vel.vx, -CLIMB.v, CLIMB.v), phase: 0,
+        feet: this.gait.anchor.map((a) => ({ s: toS((a.x - L.x) * c + (a.y - L.y) * s), t: -1, from: new THREE.Vector3(), to: new THREE.Vector3() })),
+      };
+      this.ctrl = 'climb';
+      this.mode = MODE.LOCOMOTION;
+      this.dance = null;
+      this._emit({ type: 'climb', state: up ? 'up' : 'down' });
+      return true;
+    }
+    return false;
+  }
+
+  /** 사다리 경로 좌표 s, 좌우 위치 side 의 발 중심 월드 좌표 */
+  _ladderFoot(s, side, out) {
+    const L = this.climb.L, p = ladderPoint(L, s), c = Math.cos(L.yaw), sn = Math.sin(L.yaw);
+    let u = p.u, z = p.z + CFG.footRadius;
+    if (s > 0 && s < L.len) { // 가로대 위: 사다리 면의 법선 방향으로 발 반경 + 가로대 반경
+      const r = CFG.footRadius + L.rungR;
+      u = p.u - (L.h / L.len) * r; z = p.z + (L.run / L.len) * r;
+    }
+    return out.set(L.x + u * c - side * sn, L.y + u * sn + side * c, z);
+  }
+
+  _updateClimb(dt) {
+    const C = this.climb, L = C.L, g = this.gait;
+    // 명령: 앞뒤만, 속도 제한. 끊기면 그 자리에서 버팀
+    const cv = this.time - this.cmd.t < CFG.moveTimeout ? clamp(this.cmd.vx, -CLIMB.v, CLIMB.v) : 0;
+    C.v += clamp(cv - C.v, -1.0 * dt, 1.0 * dt);
+    if (Math.abs(C.v) < 0.01 && cv === 0) C.v = 0;
+    C.s += C.v * dt;
+    C.side *= Math.exp(-2 * dt);
+    this.yaw = wrapPi(this.yaw + wrapPi(L.yaw - this.yaw) * (1 - Math.exp(-4 * dt)));
+
+    // 몸체: 앞발/뒷발 접점을 잇는 선에 평행, 법선 방향으로 CLIMB.h 만큼 띄움
+    // 접점은 실제 발의 진행(스윙 중 보간)을 따라가므로 발보다 몸통이 먼저 기울지 않음
+    const mid = (i, j) => {
+      const q = { u: 0, z: 0 };
+      for (const k of [i, j]) {
+        const f = C.feet[k], e = f.t < 0 ? 1 : (1 - Math.cos(Math.PI * clamp(f.t, 0, 1))) / 2;
+        const a = ladderPoint(L, f.s), b = ladderPoint(L, f.prev ?? f.s);
+        q.u += (b.u + (a.u - b.u) * e) / 2; q.z += (b.z + (a.z - b.z) * e) / 2;
+      }
+      return q;
+    };
+    const F = mid(0, 1), R = mid(2, 3), chord = Math.hypot(F.u - R.u, F.z - R.z);
+    const sMid = C.feet.reduce((a, f) => { const e = f.t < 0 ? 1 : (1 - Math.cos(Math.PI * clamp(f.t, 0, 1))) / 2; return a + ((f.prev ?? f.s) + (f.s - (f.prev ?? f.s)) * e) / 4; }, 0);
+    const adv = clamp(C.s - sMid, -0.12, 0.12) * clamp(chord / (2 * HIP_X), 0.5, 1); // 발 중심보다 앞선 만큼 경사 방향으로
+    const al = Math.atan2(F.z - R.z, F.u - R.u);
+    const H = STAND_HEIGHT - CFG.footRadius + (CLIMB.h - STAND_HEIGHT + CFG.footRadius) * smooth(clamp(al / 0.6, 0, 1)) + CFG.footRadius;
+    C.H = C.H === undefined ? this.bodyH : C.H + (H - C.H) * (1 - Math.exp(-dt * 6));
+    const mu = (F.u + R.u) / 2 + Math.cos(al) * adv - Math.sin(al) * C.H, mz = (F.z + R.z) / 2 + Math.sin(al) * adv + Math.cos(al) * C.H;
+    const c = Math.cos(L.yaw), s = Math.sin(L.yaw);
+    this.pos.set(L.x + mu * c - C.side * s, L.y + mu * s + C.side * c, mz);
+    this.groundRef = (F.z + R.z) / 2;
+    const ka = 1 - Math.exp(-dt * 12);
+    this.pitch += (-al - this.pitch) * ka;
+    this.roll += (0 - this.roll) * ka;
+    this.eulerCur = { r: 0, p: 0, y: 0 };
+    this.vel = { vx: C.v, vy: 0, wz: 0 };
+    this.terrP = -al; this.terrR = 0;
+    this.blocked = false;
+
+    // 발: 한 발씩 다음 가로대로
+    const rate = clamp(Math.abs(C.v) / CLIMB.v, 0.35, 1);
+    const prev = C.phase;
+    if (C.v !== 0) C.phase = (C.phase + (dt / CLIMB.T) * rate) % 1;
+    const n = new THREE.Vector3(-Math.sin(al) * c, -Math.sin(al) * s, Math.cos(al));
+    const p = new THREE.Vector3();
+    LEGS.forEach((leg, i) => {
+      const f = C.feet[i], side = C.side + SIDE[leg] * (0.0465 + 0.0955);
+      const o = CLIMB_PHASE[leg];
+      const turn = C.v !== 0 && (prev <= C.phase ? prev < o + 1e-9 && C.phase >= o + 1e-9 : prev < o + 1e-9 || C.phase >= o + 1e-9);
+      if (f.t < 0 && turn) {
+        const want = ladderSnap(L, C.s + (IS_FRONT[leg] ? HIP_X : -HIP_X) + (C.v / rate) * CLIMB.T * 0.5);
+        if (Math.abs(want - f.s) > 0.03) {
+          f.prev = f.s; f.s = want; f.t = 0;
+          f.from.copy(g.anchor[i]);
+          this._ladderFoot(want, side, f.to);
+        }
+      }
+      if (f.t >= 0) {
+        f.t += dt / CLIMB.swing;
+        const k = clamp(f.t, 0, 1), e = (1 - Math.cos(Math.PI * k)) / 2;
+        g.anchor[i].lerpVectors(f.from, f.to, e).addScaledVector(n, CLIMB.lift * Math.sin(Math.PI * k));
+        this.contact[i] = 0;
+        if (k >= 1) { f.t = -1; this.contact[i] = 1; }
+      } else {
+        // 보행에서 넘어온 뜬 발은 빠르게 내려놓음
+        this._ladderFoot(f.s, side, p);
+        if (g.anchor[i].z > p.z + 1e-3 && (f.s <= 0 || f.s >= L.len)) g.anchor[i].z += (p.z - g.anchor[i].z) * (1 - Math.exp(-dt * 25));
+        this.contact[i] = 1;
+      }
+    });
+    this.gaitType = C.v !== 0 ? GAIT.TROT : GAIT.IDLE;
+    this.footRaise = CLIMB.lift;
+    const need = this._reachDrop();
+    this.drop += (need - this.drop) * (1 - Math.exp(-dt * (need > this.drop ? 40 : 5)));
+    this.pos.z -= this.drop;
+    this._solveLegs();
+    if (this.phys) this.phys.carryRobot(this.pos.x, this.pos.y, this.pos.z);
+
+    // 끝: 상판 또는 지면에서 보행으로 복귀 (진행 방향일 때만)
+    if ((C.s > L.len + CLIMB.engage && C.v >= 0) || (C.s < -CLIMB.engage && C.v <= 0)) this._endClimb();
+  }
+
+  _endClimb() {
+    const g = this.gait, up = this.climb.s > 0;
+    this.climb = null;
+    this.ctrl = 'loco';
+    this.groundRef = this.world.groundHeight(this.pos.x, this.pos.y);
+    this.bodyH = this.pos.z - this.groundRef;
+    g.active = false; g.phase = 0;
+    g.swing = [false, false, false, false];
+    if (this.phys) this.phys.placeRobot(this.pos.x, this.pos.y, this.groundRef);
+    this._emit({ type: 'climb', state: up ? 'top' : 'bottom' });
+  }
+
+  /** 사다리에서 떨어짐: 사다리 반대쪽으로 v [m/s] */
+  _fallFromLadder(v) {
+    const L = this.climb.L, c = Math.cos(L.yaw), s = Math.sin(L.yaw);
+    this._startFall(new THREE.Vector3(-c * v, -s * v, 0), { x: s * 1.5, y: -c * 1.5, z: 0 });
+  }
+
+  /** 등반 상태 강제 해제 */
+  _clearClimb() {
+    if (!this.climb) return;
+    const L = this.climb.L, up = this.climb.s > L.len;
+    this.climb = null;
+    this.ctrl = 'joint';
+    this.gait = null;
+    const u = up ? L.run + 0.8 : -0.8;
+    this.pos.x = L.x + Math.cos(L.yaw) * u; this.pos.y = L.y + Math.sin(L.yaw) * u;
+    this.roll = 0; this.pitch = 0;
+    this._sampleTerrain(0);
+    if (this.phys) this.phys.placeRobot(this.pos.x, this.pos.y, this.groundRef);
   }
 
   // ------------------------------------------------------------ update
@@ -662,6 +860,7 @@ export class PiDog {
 
     if (this.ctrl === 'fallen') this._updateFallen(dt);
     else if (this.ctrl === 'loco') this._updateLoco(dt);
+    else if (this.ctrl === 'climb') this._updateClimb(dt);
     else {
       this._sampleTerrain(dt);
       if (this.ctrl === 'joint') this._updateJoint(dt);
@@ -741,17 +940,18 @@ export class PiDog {
   _updateLoco(dt) {
     const g = this.gait;
     const W = this.world;
-    // 명령 속도 (타임아웃 포함). 계단 위에서는 감속
-    this.onStair = W.onStairs(this.pos.x, this.pos.y, 0.5);
+    // 명령 속도 (타임아웃 포함). 계단/코스 지형에서는 감속
+    const care = this.care = W.careAt(this.pos.x, this.pos.y, 0.5);
     const lim = CFG.speedLimit[String(this.speedLevel)];
     let cvx = 0, cvy = 0, cwz = 0;
     if (this.time - this.cmd.t < CFG.moveTimeout && this.mode !== MODE.POSE) {
       cvx = clamp(this.cmd.vx, -lim[1], lim[0]);
       cvy = clamp(this.cmd.vy, -lim[2], lim[2]);
       cwz = clamp(this.cmd.wz, -lim[3], lim[3]);
-      if (this.onStair) { cvx = clamp(cvx, -0.4, 0.6); cvy = clamp(cvy, -0.3, 0.3); cwz = clamp(cwz, -1.0, 1.0); }
+      if (care) { cvx = clamp(cvx, -0.4, care.vx); cvy = clamp(cvy, -0.3, 0.3); cwz = clamp(cwz, -1.0, 1.0); }
     }
-    this.footRaise = this.onStair ? 0.11 : CFG.footRaise;
+    if (this._tryClimb(cvx)) { this._updateClimb(dt); return; }
+    this.footRaise = care ? care.raise : CFG.footRaise;
     const acc = CFG.accel;
     const ramp = (cur, tgt, a) => cur + clamp(tgt - cur, -a * dt, a * dt);
     this.vel.vx = ramp(this.vel.vx, cvx, acc[0]);
@@ -772,7 +972,7 @@ export class PiDog {
     let res;
     if (ph) {
       const pv = { x: cvx * c - cvy * s, y: cvx * s + cvy * c };
-      const m = ph.moveRobot(dx, dy, dt, (x, y) => W.groundHeight(x, y), pv);
+      const m = ph.moveRobot(dx, dy, dt, (x, y) => Math.max(W.groundHeight(x, y), this.groundRef), pv);
       res = { x: m.x, y: m.y, hit: m.blocked };
     } else {
       res = this.world.resolveCircle(this.pos.x + dx, this.pos.y + dy, CFG.robotRadius);
@@ -812,12 +1012,12 @@ export class PiDog {
     this.eulerCur.r += (er - this.eulerCur.r) * ke;
     this.eulerCur.p += (ep - this.eulerCur.p) * ke;
     this.eulerCur.y += (ey - this.eulerCur.y) * ke;
-    const hTarget = this.onStair ? STAND_HEIGHT - 0.02 : STAND_HEIGHT;
+    const hTarget = care ? STAND_HEIGHT - 0.02 : STAND_HEIGHT;
     this.bodyH += (hTarget - this.bodyH) * (1 - Math.exp(-dt * 4));
 
     // 보행 위상: 빠를수록 주기를 줄여 보폭이 다리 가동 범위를 넘지 않게 함 (1 m/s 이상에서 최대 35% 단축)
     const spd = Math.hypot(this.vel.vx, this.vel.vy);
-    const T = this.gaitPeriod * clamp(1.15 - 0.15 * spd, 0.65, 1) * (this.onStair ? 1.25 : 1);
+    const T = this.gaitPeriod * clamp(1.15 - 0.15 * spd, 0.65, 1) * (care ? 1.25 : 1);
     const nominalW = (i, px, py, yaw, out) => {
       const nb = nominalFoot(LEGS[i], out);
       const vxp = this.vel.vx - this.vel.wz * nb.y;
@@ -840,7 +1040,7 @@ export class PiDog {
         if (!moving) {
           const settled = LEGS.every((l, i) => {
             nominalW(i, this.pos.x, this.pos.y, this.yaw, tmp);
-            return Math.hypot(tmp.x - g.anchor[i].x, tmp.y - g.anchor[i].y) < 0.025 + (this.onStair ? 0.13 : 0);
+            return Math.hypot(tmp.x - g.anchor[i].x, tmp.y - g.anchor[i].y) < 0.025 + (care ? 0.21 : 0);
           });
           if (settled) {
             g.active = false;
@@ -849,7 +1049,7 @@ export class PiDog {
             break;
           }
         }
-        for (const i of pair) { g.swing[i] = true; g.lift[i].copy(g.anchor[i]); }
+        for (const i of pair) { g.swing[i] = true; g.lift[i].copy(g.anchor[i]); if (g.hold) g.hold[i] = false; }
       }
       if (g.active) {
         LEGS.forEach((leg, i) => {
@@ -862,27 +1062,43 @@ export class PiDog {
             const px = this.pos.x + (this.vel.vx * cp - this.vel.vy * sp) * tRem;
             const py = this.pos.y + (this.vel.vx * sp + this.vel.vy * cp) * tRem;
             nominalW(i, px, py, yawP, tmp);
-            this._foothold(tmp, yawP, hC);
+            // 코스 지형에서는 스윙 후반에 디딤 위치를 고정 (모서리 근처에서 목표가 튀지 않게)
+            g.target = g.target || LEGS.map(() => new THREE.Vector3());
+            if (care && sw > 0.55 && g.hold && g.hold[i]) tmp.copy(g.target[i]);
+            else {
+              this._foothold(tmp, yawP, this.groundRef, { leg, x: px, y: py });
+              g.target[i].copy(tmp); (g.hold = g.hold || [])[i] = true; }
             const z0 = g.lift[i].z, z1 = tmp.z, dz = Math.abs(z1 - z0);
             const e = (1 - Math.cos(Math.PI * sw)) / 2;
             // 올라갈 때는 먼저 높이를 올리고 앞으로 (단 모서리에 걸리지 않게)
             const ez = z1 > z0 ? smooth(clamp(sw * 1.6, 0, 1)) : e;
-            g.anchor[i].set(
-              g.lift[i].x + (tmp.x - g.lift[i].x) * e,
-              g.lift[i].y + (tmp.y - g.lift[i].y) * e,
-              z0 + (z1 - z0) * ez + (this.footRaise + 0.6 * dz) * Math.sin(Math.PI * sw));
+            const fx = g.lift[i].x + (tmp.x - g.lift[i].x) * e, fy = g.lift[i].y + (tmp.y - g.lift[i].y) * e;
+            let fz = z0 + (z1 - z0) * ez + (this.footRaise + 0.6 * dz) * Math.sin(Math.PI * sw);
+            if (care) {
+              // 지나가는 길에 턱이 있으면 먼저 들고 나중에 내림 (사다리꼴 궤적)
+              let top = 0;
+              for (let k = 1; k < 8; k++) top = Math.max(top, W.groundHeight(g.lift[i].x + ((tmp.x - g.lift[i].x) * k) / 8, g.lift[i].y + ((tmp.y - g.lift[i].y) * k) / 8));
+              const need = top + CFG.footRadius + 0.03;
+              if (need > Math.max(z0, z1)) {
+                const up = smooth(clamp(sw / 0.25, 0, 1)), dn = smooth(clamp((1 - sw) / 0.25, 0, 1));
+                fz = Math.max(fz, Math.min(z0 + (need - z0) * up, z1 + (need - z1) * dn));
+              }
+            }
+            g.anchor[i].set(fx, fy, fz);
             this.contact[i] = 0;
           } else {
-            if (g.swing[i]) {
-              g.swing[i] = false;
-              g.anchor[i].z = W.groundHeight(g.anchor[i].x, g.anchor[i].y) + CFG.footRadius;
-            }
+            if (g.swing[i]) g.swing[i] = false;
+            // 디딘 발은 지면을 따라감 (시소처럼 움직이는 지형 포함)
+            g.anchor[i].z = W.groundHeight(g.anchor[i].x, g.anchor[i].y) + CFG.footRadius;
             this.contact[i] = 1;
           }
         });
       }
     }
-    if (!g.active) this.contact = [1, 1, 1, 1];
+    if (!g.active) {
+      this.contact = [1, 1, 1, 1];
+      g.anchor.forEach((a) => { a.z = W.groundHeight(a.x, a.y) + CFG.footRadius; });
+    }
     this.gaitType = g.active ? GAIT.TROT : GAIT.IDLE;
 
     // 몸체 자세 적용 후 IK
@@ -890,6 +1106,37 @@ export class PiDog {
     this.pos.z = this.groundRef + this.bodyH + bob;
     this.roll = this.eulerCur.r + this.terrR;
     this.pitch = this.eulerCur.p - 0.02 * this.vel.vx + this.terrP;
+    const need = care || this.drop > 1e-3 ? this._reachDrop() : 0;
+    this.drop += (need - this.drop) * (1 - Math.exp(-dt * (need > this.drop ? 40 : 5)));
+    this.pos.z -= this.drop;
+    this._solveLegs();
+    this._yawOffset = this.eulerCur.y;
+  }
+
+  /** 모든 발이 다리 길이 안에 들어오려면 몸통을 얼마나 낮춰야 하는지 [m] (최대 0.16) */
+  _reachDrop() {
+    const p = new THREE.Vector3(), z0 = this.pos.z;
+    let drop = 0;
+    for (let it = 0; it < 3; it++) {
+      this.pos.z = z0 - drop;
+      const inv = this._bodyMatrix().clone().invert();
+      let over = 0;
+      LEGS.forEach((leg, i) => {
+        p.copy(this.gait.anchor[i]).applyMatrix4(inv);
+        const h = CFG.hipPos[leg], x = p.x - h[0], y = p.y - h[1], z = p.z - h[2];
+        const d = Math.sqrt(x * x + Math.max(y * y + z * z - CFG.thighOffset ** 2, 0));
+        if (d > LEG_REACH) over = Math.max(over, ((d - LEG_REACH) * d) / Math.max(-z, 0.15));
+      });
+      if (over < 1e-3) break;
+      drop = Math.min(0.16, drop + over);
+    }
+    this.pos.z = z0;
+    return drop;
+  }
+
+  /** 월드 발 위치(gait.anchor) -> 관절각 */
+  _solveLegs() {
+    const g = this.gait, tmp = new THREE.Vector3();
     const yawSave = this.yaw;
     this.yaw = yawSave + this.eulerCur.y;
     this._bodyMatrix();
@@ -901,7 +1148,6 @@ export class PiDog {
       legIK(leg, tmp, qLeg);
       this.q[i * 3] = qLeg[0]; this.q[i * 3 + 1] = qLeg[1]; this.q[i * 3 + 2] = qLeg[2];
     });
-    this._yawOffset = this.eulerCur.y;
   }
 
   _bodyMatrix() {
@@ -960,6 +1206,7 @@ export class PiDog {
   /** 위치 강제 설정 (시나리오 시작/리셋) */
   teleport(x, y, yaw) {
     this._clearFall();
+    this._clearClimb();
     if (this.ctrl === 'fallen') { this.ctrl = 'joint'; this.mode = MODE.LIE_DOWN; }
     this.pos.x = x; this.pos.y = y; this.yaw = yaw;
     this._sampleTerrain(0);
@@ -975,7 +1222,7 @@ export class PiDog {
   }
 
   get standing() {
-    return this.ctrl === 'loco' && !this.anim;
+    return (this.ctrl === 'loco' && !this.anim) || this.ctrl === 'climb';
   }
 
   get fallen() { return this.ctrl === 'fallen'; }

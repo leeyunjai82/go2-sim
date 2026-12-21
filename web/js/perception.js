@@ -99,7 +99,7 @@ export class Perception {
       for (const ix of [-0.5, 0.5]) for (const iy of [-0.5, 0.5]) for (const iz of [0, 1]) {
         const wx = p.x + ix * sx * cz - iy * sy * sn;
         const wy = p.y + ix * sx * sn + iy * sy * cz;
-        const wz = iz * sz + 0.01;
+        const wz = p.z + iz * sz + 0.01;
         corners.push(new THREE.Vector3(wx, wy, wz));
         v.set(wx, wy, wz).project(cam);
         if (v.z > 1 || v.z < -1) continue;
@@ -115,7 +115,7 @@ export class Perception {
       // 가림: 물체 내부 샘플점으로 시선 검사
       const samples = [];
       for (const fz of [0.2, 0.55, 0.9]) for (const fx of [-0.3, 0, 0.3]) {
-        samples.push(new THREE.Vector3(p.x + fx * sx * cz, p.y + fx * sx * sn, Math.max(0.03, fz * sz)));
+        samples.push(new THREE.Vector3(p.x + fx * sx * cz, p.y + fx * sx * sn, p.z + Math.max(0.03, fz * sz)));
       }
       let visible = 0;
       for (const s of samples) if (!this.world.segmentBlocked(camPos, s, ref.obstacle)) visible++;

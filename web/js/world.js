@@ -5,6 +5,8 @@ import { applyTexture, boxWorldUV, loadTexture } from './textures.js';
 import { carKinds, makeBenchModel, makeCarModel } from './models.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import { buildCourse, courseHeight, updateCourse } from './course.js';
+
 const BENCH_YAW = Math.PI; // 벤치 모델 원본 정면(-y) 을 +y 로
 const rnd = (() => { let s = 12345; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
 
@@ -35,6 +37,10 @@ export class World {
     this.obstacles = [];      // {cx,cy,hx,hy,rot,z0,z1,occlude,kind}
     this.detectables = [];    // 정적 탐지 대상 (차량 등)
     this.terrain = [];        // 높이 지형: 데크/계단/경사로 (groundHeight 해석식)
+    this.careZones = [];      // 감속 구간 {x0,x1,y0,y1,label,vx,raise(발 높이),clear(몸통 충돌체 간격)}
+    this.ladders = [];        // 사다리 (robot.js 등반 모드)
+    this.course = [];         // 지형 코스 구간 {name, wps}
+    this.seesaw = null;
     this.terrainColliders = []; // 물리 충돌체 설명 (physics.js)
     this.props = [];          // 동적 소품 (콘 등) — physics.js 가 강체로 만든다
     this.physics = null;
@@ -50,6 +56,7 @@ export class World {
       tanks: { x0: -22, x1: -3, y0: -32, y1: -16, name: '탱크 설비' },
       park: { x0: 18, x1: 68, y0: -43, y1: -12, name: '공원/녹지' },
       gate: { x0: -8, x1: 14, y0: -46, y1: -34, name: '정문' },
+      course: { x0: -41, x1: -5, y0: -1.2, y1: 7.4, name: '지형 코스' },
       site: { x0: -70, x1: 70, y0: -45, y1: 45, name: '단지' },
     };
     this.mats = this._materials();
@@ -170,6 +177,7 @@ export class World {
     this._signs();
     this._inspectionDeck();
     this._officeSteps();
+    buildCourse(this);
   }
 
   /** 벽 표지판: 이미지가 있을 때만 생성. phi = 표지판이 바라보는 방향(rad), w = 폭 m (높이는 이미지 비율) */
@@ -689,6 +697,7 @@ export class World {
       if (x < t.x0 || x > t.x1 || y < t.y0 || y > t.y1) continue;
       let v;
       if (t.type === 'box') v = t.h;
+      else if (t.type !== 'stairs' && t.type !== 'ramp') v = courseHeight(t, x, y);
       else {
         // 낮은 쪽 끝에서 올라가는 거리 u
         const u = t.axis === 'x' ? (t.dir > 0 ? x - t.x0 : t.x1 - x) : (t.dir > 0 ? y - t.y0 : t.y1 - y);
@@ -700,10 +709,13 @@ export class World {
     return h;
   }
 
-  /** 계단 위(또는 margin 이내)인지 */
-  onStairs(x, y, margin = 0) {
-    return this.terrain.some((t) => t.type === 'stairs' && x > t.x0 - margin && x < t.x1 + margin && y > t.y0 - margin && y < t.y1 + margin);
+  /** 감속 구간(계단, 코스 지형) 안(또는 margin 이내)이면 그 구간, 아니면 null */
+  careAt(x, y, margin = 0) {
+    return this.careZones.find((t) => x > t.x0 - margin && x < t.x1 + margin && y > t.y0 - margin && y < t.y1 + margin) || null;
   }
+
+  /** 움직이는 지형(시소) 갱신 */
+  updateTerrain(dt, robot) { updateCourse(this, dt, robot); }
 
   _terrainBox(x0, x1, y0, y1, h, mat) {
     this.terrain.push({ type: 'box', x0, x1, y0, y1, h });
@@ -716,6 +728,7 @@ export class World {
     const len = axis === 'x' ? x1 - x0 : y1 - y0;
     const tread = len / n;
     this.terrain.push({ type: 'stairs', x0, x1, y0, y1, axis, dir, n, rise, tread });
+    this.careZones.push({ x0, x1, y0, y1, label: '계단', vx: 0.6, raise: 0.11, clear: 0.33 });
     const geos = [];
     for (let k = 1; k <= n; k++) {
       // k 번째 단: 낮은 끝에서 (k-1)*tread ~ k*tread
@@ -857,7 +870,7 @@ export class World {
   }
 
   zoneAt(x, y) {
-    for (const k of ['warehouse', 'office', 'containers', 'parking', 'tanks', 'park', 'gate']) {
+    for (const k of ['warehouse', 'office', 'containers', 'parking', 'tanks', 'park', 'gate', 'course']) {
       if (this.inZone(k, x, y)) return this.zones[k].name;
     }
     return this.inZone('site', x, y) ? '단지 내 도로' : '단지 외부';
@@ -951,7 +964,7 @@ export class World {
     const W = Math.ceil((b.x1 - b.x0) / res), H = Math.ceil((b.y1 - b.y0) / res);
     const grid = new Uint8Array(W * H);
     for (const o of this.obstacles) {
-      if (!o.collide) continue;
+      if (!o.collide && !o.navOnly) continue;
       const ext = Math.hypot(o.hx, o.hy) + inflate;
       const i0 = Math.max(0, Math.floor((o.cx - ext - b.x0) / res)), i1 = Math.min(W - 1, Math.ceil((o.cx + ext - b.x0) / res));
       const j0 = Math.max(0, Math.floor((o.cy - ext - b.y0) / res)), j1 = Math.min(H - 1, Math.ceil((o.cy + ext - b.y0) / res));

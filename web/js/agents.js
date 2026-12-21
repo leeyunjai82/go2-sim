@@ -154,8 +154,13 @@ export class Person {
           const ty = Math.atan2(dy, dx);
           this.yaw += Math.atan2(Math.sin(ty - this.yaw), Math.cos(ty - this.yaw)) * Math.min(1, dt * 6);
           moving = true;
-          // 로봇과 겹치지 않게
-          if (dR < 0.9) { p.x -= (dx / d) * v; p.y -= (dy / d) * v; moving = false; }
+          // 로봇과 겹치지 않게: 로봇 쪽으로 다가가는 걸음만 멈춤. 오래 막히면 다른 곳으로
+          const near = Math.hypot(robot.pos.x - p.x, robot.pos.y - p.y);
+          if (dR < 0.9 && near < dR) {
+            this.waitR = (this.waitR || 0) + dt;
+            if (this.waitR > 2) { this.waitR = 0; this.path = null; this.wait = 0; }
+            p.x -= (dx / d) * v; p.y -= (dy / d) * v; moving = false;
+          }
         }
       } else {
         this.wait -= dt;

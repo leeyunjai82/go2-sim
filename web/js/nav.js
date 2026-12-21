@@ -121,6 +121,8 @@ export class PathFollower {
     this.goal = null;
     this.vmax = 1.5;
     this.blockedT = 0;
+    this.side = null;      // 비켜 가기 {t, dir}: 막히면 잠깐 물러나며 옆걸음
+    this.dir = 1;
     this.status = 'idle';
   }
 
@@ -133,7 +135,7 @@ export class PathFollower {
     return !!this.path;
   }
 
-  clear() { this.path = null; this.goal = null; this.status = 'idle'; }
+  clear() { this.side = null; this.path = null; this.goal = null; this.status = 'idle'; }
 
   step(robot, dt) {
     if (!this.path) return { vx: 0, vy: 0, wz: 0, done: this.status !== 'moving' };
@@ -153,15 +155,24 @@ export class PathFollower {
       this.status = 'arrived';
       return { vx: 0, vy: 0, wz: 0, done: true };
     }
+    if (this.side) {
+      const s = this.side;
+      s.t += dt;
+      if (s.t < 1.8) return { vx: s.t < 0.6 ? -0.4 : 0.15, vy: 0.5 * s.dir, wz: 0, done: false };
+      this.side = null;
+      this.setGoal(robot, this.goal.x, this.goal.y, this.goal.yaw);
+      return { vx: 0, vy: 0, wz: 0, done: !this.path };
+    }
     const e = wrapPi(Math.atan2(tgt.y - p.y, tgt.x - p.x) - robot.yaw);
     const wz = clamp(2.2 * e, -2.0, 2.0);
     let vx = Math.abs(e) > 0.9 ? 0 : this.vmax * Math.cos(e) ** 2;
     if (last) vx = Math.min(vx, 0.25 + dist * 0.6);
-    // 정체 감지 -> 재계획
+    // 정체 감지 -> 옆으로 비켜서 재계획 (방향은 번갈아)
     if (robot.blocked && vx > 0.1) this.blockedT += dt; else this.blockedT = Math.max(0, this.blockedT - dt);
     if (this.blockedT > 1.5) {
       this.blockedT = 0;
-      this.setGoal(robot, this.goal.x, this.goal.y, this.goal.yaw);
+      this.dir = -this.dir;
+      this.side = { t: 0, dir: this.dir };
     }
     return { vx, vy: 0, wz, done: false };
   }

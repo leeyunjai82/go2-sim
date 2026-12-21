@@ -6,7 +6,7 @@ import { MODE, SIM } from './config.js';
 
 export const AUTO_LABEL = {
   idle: '대기', patrol: '순찰', goto: '이동', track: '추적·대응', inspect: '이상 확인',
-  dock: '복귀·충전', manual: '수동 조종', sdk: 'SDK 외부 제어',
+  dock: '복귀·충전', course: '지형 코스', manual: '수동 조종', sdk: 'SDK 외부 제어',
 };
 
 const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -81,6 +81,9 @@ export class Autonomy {
     } else if (mode === 'goto') {
       this.gotoGoal = opts;
       this.pending = true;
+    } else if (mode === 'course') {
+      // 구간 i 부터 (기본 0). loop=false 면 한 바퀴 뒤 대기
+      this.cs = { leg: opts.leg || 0, wp: -1, t: 0, legT: 0, falls: 0, tries: 0, results: [], only: !!opts.only, loop: !!opts.loop };
     } else if (mode === 'dock') {
       this.pending = true;
       this.resumeAfterCharge = opts.resume || null;
@@ -113,10 +116,11 @@ export class Autonomy {
       return;
     }
     if (this.mode === 'dock') return this._dock(dt);
-    if (!this.ensureStanding()) { this.status = '기립 중...'; return; }
+    if (this.mode === 'course' && r.fallen && this.cs.wp >= 0) { this.cs.falls++; this.cs.tries++; this.cs.wp = -1; }
+    if (!this.ensureStanding()) { if (!r.fallen) this.status = '기립 중...'; return; }
 
     // 배터리 부족 -> 복귀
-    if (r.soc < 15 && ['patrol', 'idle', 'goto'].includes(this.mode)) {
+    if (r.soc < 15 && ['patrol', 'idle', 'goto', 'course'].includes(this.mode) && r.ctrl !== 'climb') {
       this.app.log('warn', `배터리 부족(${r.soc.toFixed(0)}%) — 충전 스테이션 복귀`);
       this.setMode('dock', { resume: this.mode === 'patrol' ? { mode: 'patrol', route: this.route, wp: this.wp } : null });
       return;
@@ -125,6 +129,7 @@ export class Autonomy {
     if (this.mode === 'idle') this._idle(dt);
     else if (this.mode === 'patrol') this._patrol(dt);
     else if (this.mode === 'goto') this._goto(dt);
+    else if (this.mode === 'course') this._course(dt);
     else if (this.mode === 'track' || this.mode === 'inspect') this._engage(dt, detections);
   }
 
@@ -178,6 +183,59 @@ export class Autonomy {
     }
     this.status = `목표 (${g.x.toFixed(1)}, ${g.y.toFixed(1)}) 이동 중`;
     if (this._drive(dt)) { this.app.log('info', '목표 지점 도착'); this.setMode('idle'); }
+  }
+
+  /** 지형 코스: 구간 시작점까지는 A*, 구간 안에서는 중심선을 따라 직접 주행 (출력은 Move) */
+  _course(dt) {
+    const S = this.cs, r = this.robot, legs = this.world.course;
+    const leg = legs[S.leg];
+    S.t += dt;
+    const finish = (ok) => {
+      S.results.push({ name: leg.name, ok, t: S.legT });
+      this.app.log(ok ? 'info' : 'warn', `코스 ${S.leg + 1}/${legs.length} ${leg.name}: ${ok ? `통과 ${S.legT.toFixed(0)} s` : '실패, 다음 구간으로'}`);
+      S.tries = 0; S.legT = 0; S.blockT = 0;
+      const last = S.leg === legs.length - 1;
+      if (S.only || (last && !S.loop)) {
+        const good = S.results.filter((x) => x.ok).length;
+        this.app.log('done', `지형 코스 종료: ${good}/${S.results.length} 구간 통과, 넘어짐 ${S.falls}회, ${S.t.toFixed(0)} s`);
+        this.app.onCourseDone(S);
+        this.setMode('idle');
+        return;
+      }
+      S.leg = last ? 0 : S.leg + 1;
+      if (last) S.results = [];
+      // 이어진 구간이면 바로, 아니면(실패, 한 바퀴 끝) A* 로 시작점까지
+      S.wp = ok && !last ? 0 : -1;
+      S.from = { x: r.pos.x, y: r.pos.y };
+      this.follow.clear();
+    };
+    if (S.tries >= 3) return finish(false);
+    const a0 = leg.wps[0];
+    this.status = `${S.leg + 1}/${legs.length} ${leg.name}${S.wp < 0 ? ' 시작점으로 이동' : r.ctrl === 'climb' ? ' 등반 중' : ' 통과 중'}`;
+    if (S.wp < 0) {
+      if (!this.follow.path) {
+        const b = leg.wps[1];
+        if (!this.follow.setGoal(r, a0.x, a0.y, Math.atan2(b.y - a0.y, b.x - a0.x))) return finish(false);
+      }
+      if (this._drive(dt)) { S.wp = 1; S.legT = 0; S.blockT = 0; S.from = a0; }
+      return;
+    }
+    S.legT += dt;
+    // 막힘/시간 초과 -> 다시 시작점부터
+    S.blockT = r.blocked ? (S.blockT || 0) + dt : Math.max(0, (S.blockT || 0) - dt);
+    if (S.blockT > 3 || S.legT > 90) { S.tries++; S.wp = -1; S.blockT = 0; S.legT = 0; this.follow.clear(); return; }
+    const b = leg.wps[S.wp], a = S.wp > 0 ? leg.wps[S.wp - 1] : S.from;
+    const L = Math.max(Math.hypot(b.x - a.x, b.y - a.y), 1e-3), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+    const along = (r.pos.x - a.x) * ux + (r.pos.y - a.y) * uy;
+    if (Math.hypot(b.x - r.pos.x, b.y - r.pos.y) < 0.2 || along > L - 0.05) {
+      S.wp++;
+      if (S.wp >= leg.wps.length) finish(true);
+      return;
+    }
+    const look = Math.min(L, along + 0.6);
+    const e = wrapPi(Math.atan2(a.y + uy * look - r.pos.y, a.x + ux * look - r.pos.x) - r.yaw);
+    const vx = Math.abs(e) > 0.5 ? 0 : Math.min(b.v || 0.8, 0.25 + 1.2 * (L - along)) * Math.cos(e) ** 2;
+    this.move(vx, 0, clamp(2.4 * e, -1.4, 1.4));
   }
 
   _dock(dt) {

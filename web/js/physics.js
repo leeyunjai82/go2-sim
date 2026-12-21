@@ -12,10 +12,11 @@ import { CFG } from './config.js';
 // 원기둥은 벽·난간·사람·콘·상자 같은 몸통 높이 장애물과의 충돌만 담당
 const KCC_R = 0.36, KCC_HH = 0.11;
 const KCC_CLEAR = 0.15;     // 발 아래 지면 ~ 원기둥 아래면 [m]. 콘/상자 같은 낮은 물체도 밀도록 낮게
-const KCC_CLEAR_STAIR = 0.33; // 계단 근처: 원기둥 앞쪽 끝이 계단 2단(0.30 m) 위를 지나도록
+// 계단/블록 근처에서는 world.careZones 의 clear 로 더 띄움 (원기둥 앞쪽 끝이 계단 2단(0.30 m) 위를 지나도록)
 export const FALL_DROP = CFG.fallDrop;
 const Y2Z = { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 }; // Rapier 원기둥/캡슐/원뿔 축(y) -> z
 
+const yq = (rot) => ({ x: 0, y: Math.sin(rot / 2), z: 0, w: Math.cos(rot / 2) });
 const zq = (rot) => ({ x: 0, y: 0, z: Math.sin(rot / 2), w: Math.cos(rot / 2) });
 
 export class Physics {
@@ -39,6 +40,11 @@ export class Physics {
     for (const o of world.obstacles) this.addStatic(o);
     for (const t of world.terrainColliders) this._addTerrain(t);
     for (const p of world.props) this.addDynamic(p.mesh, p);
+    const ss = world.seesaw;
+    if (ss) { // 시소 판: 각도는 course.js 가 계산, 여기서는 충돌체만 따라감
+      this.seesaw = this.w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(ss.cx, (ss.y0 + ss.y1) / 2, ss.pivot).setRotation(yq(-ss.ang)));
+      this.w.createCollider(RAPIER.ColliderDesc.cuboid(ss.half, (ss.y1 - ss.y0) / 2, ss.thick / 2).setFriction(1.0), this.seesaw);
+    }
     world.physics = this;
   }
 
@@ -64,6 +70,8 @@ export class Physics {
         .setTranslation((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2, (t.z0 + t.z1) / 2);
     } else if (t.type === 'hull') {
       d = RAPIER.ColliderDesc.convexHull(new Float32Array(t.points));
+    } else if (t.type === 'mesh') {
+      d = RAPIER.ColliderDesc.trimesh(new Float32Array(t.vertices), new Uint32Array(t.indices));
     }
     if (d) this.w.createCollider(d.setFriction(1.0), this.fixed);
   }
@@ -176,10 +184,32 @@ export class Physics {
       const hz = t.z - KCC_HH + 0.03;
       b.applyImpulseAtPoint({ x: nx * J, y: ny * J, z: 0 }, { x: p.x - nx * 0.1, y: p.y - ny * 0.1, z: Math.min(hz, p.z + 0.2) }, true);
     }
-    const clear = this.world.onStairs(x, y, 0.7) ? KCC_CLEAR_STAIR : KCC_CLEAR;
+    const zone = this.world.careAt(x, y, 0.7);
+    const clear = zone ? zone.clear : KCC_CLEAR;
     r.body.setNextKinematicTranslation({ x, y, z: groundZ(x, y) + clear + KCC_HH });
     const want = Math.hypot(dx, dy), got = Math.hypot(m.x, m.y);
     return { x, y, blocked: want > 1e-4 && got < want * 0.6 };
+  }
+
+  /** 충돌 없이 따라 옮김 (사다리 등반 중: 몸통 중심 위치로) */
+  carryRobot(x, y, z) { this.robot.body.setNextKinematicTranslation({ x, y, z }); }
+
+  /** (x, y) 에서 가장 가까운, 정적 충돌체와 겹치지 않는 자리 (같은 높이의 지면만) */
+  findFree(x, y, groundZ) {
+    const shape = new RAPIER.Cylinder(KCC_HH, KCC_R + 0.02), g0 = groundZ(x, y);
+    const hit = (px, py) => {
+      let h = false;
+      this.w.intersectionsWithShape({ x: px, y: py, z: g0 + KCC_CLEAR + KCC_HH }, Y2Z, shape, () => { h = true; return false; }, RAPIER.QueryFilterFlags.ONLY_FIXED);
+      return h;
+    };
+    for (let r = 0; r <= 1.5; r += 0.1) {
+      const n = r === 0 ? 1 : 16;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * 2 * Math.PI, px = x + r * Math.cos(a), py = y + r * Math.sin(a);
+        if (Math.abs(groundZ(px, py) - g0) < 0.1 && !hit(px, py)) return { x: px, y: py };
+      }
+    }
+    return { x, y };
   }
 
   // ------------------------------------------------------------ 로봇: 넘어짐 (동적 강체)
@@ -217,6 +247,7 @@ export class Physics {
   // ------------------------------------------------------------ step
   step(dt) {
     this.w.timestep = Math.min(Math.max(dt, 1e-3), 1 / 30);
+    if (this.seesaw) this.seesaw.setNextKinematicRotation(yq(-this.world.seesaw.ang));
     this.w.step();
     for (const d of this.dynamics) {
       if (d.body.isSleeping()) continue;

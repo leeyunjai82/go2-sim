@@ -131,6 +131,25 @@ export const SCENARIOS = {
     },
   },
 
+  course: {
+    name: '지형 코스 (장애물·사다리)',
+    night: false,
+    desc: '험지, 허들, 블록, 틈, 시소, 슬라럼, 외나무다리, 사다리 탑을 차례로 통과합니다. 수동으로 바꿔 직접 지나갈 수도 있습니다. 사다리는 정면으로 다가가면 오르기 시작합니다.',
+    autoStart: 'course',
+    start: { x: -41.5, y: 0.4, yaw: 0 },
+    route: [P(-41.5, 0.4, true), P(-25, -5, true)],
+    setup() { this.state = {}; },
+    update() {},
+    onDetect() {},
+    onCourseDone(app, cs) { this.state.last = cs; },
+    objectives(app) {
+      const cs = app.auto.mode === 'course' ? app.auto.cs : this.state.last;
+      if (!cs) return [['상태', '대기']];
+      const n = app.world.course.length;
+      return [['통과', `${cs.results.filter((r) => r.ok).length} / ${cs.only ? 1 : n}`], ['넘어짐', `${cs.falls}회`], ['시간', `${cs.t.toFixed(0)} s`]];
+    },
+  },
+
   free: {
     name: '자유 주행 (주간)',
     night: false,
