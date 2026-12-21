@@ -34,6 +34,10 @@ export class World {
     this.scene = scene;
     this.obstacles = [];      // {cx,cy,hx,hy,rot,z0,z1,occlude,kind}
     this.detectables = [];    // 정적 탐지 대상 (차량 등)
+    this.terrain = [];        // 높이 지형: 데크/계단/경사로 (groundHeight 해석식)
+    this.terrainColliders = []; // 물리 충돌체 설명 (physics.js)
+    this.props = [];          // 동적 소품 (콘 등) — physics.js 가 강체로 만든다
+    this.physics = null;
     this.lamps = [];
     this.windowMats = [];
     this.bounds = { x0: -75, x1: 75, y0: -75, y1: 48 };
@@ -164,6 +168,8 @@ export class World {
     this._lampPosts();
     this._dock();
     this._signs();
+    this._inspectionDeck();
+    this._officeSteps();
   }
 
   /** 벽 표지판: 이미지가 있을 때만 생성. phi = 표지판이 바라보는 방향(rad), w = 폭 m (높이는 이미지 비율) */
@@ -675,6 +681,176 @@ export class World {
   }
 
   // ---------------------------------------------------------------- queries
+  // ---------------------------------------------------------------- 지형 (데크/계단/경사로)
+  /** (x, y) 의 지면 높이 [m]. 지형 조각 중 가장 높은 값, 없으면 0 */
+  groundHeight(x, y) {
+    let h = 0;
+    for (const t of this.terrain) {
+      if (x < t.x0 || x > t.x1 || y < t.y0 || y > t.y1) continue;
+      let v;
+      if (t.type === 'box') v = t.h;
+      else {
+        // 낮은 쪽 끝에서 올라가는 거리 u
+        const u = t.axis === 'x' ? (t.dir > 0 ? x - t.x0 : t.x1 - x) : (t.dir > 0 ? y - t.y0 : t.y1 - y);
+        if (t.type === 'stairs') v = Math.min(t.n, Math.max(1, Math.ceil(u / t.tread))) * t.rise;
+        else v = (t.h * u) / t.len; // ramp
+      }
+      if (v > h) h = v;
+    }
+    return h;
+  }
+
+  /** 계단 위(또는 margin 이내)인지 */
+  onStairs(x, y, margin = 0) {
+    return this.terrain.some((t) => t.type === 'stairs' && x > t.x0 - margin && x < t.x1 + margin && y > t.y0 - margin && y < t.y1 + margin);
+  }
+
+  _terrainBox(x0, x1, y0, y1, h, mat) {
+    this.terrain.push({ type: 'box', x0, x1, y0, y1, h });
+    this.terrainColliders.push({ type: 'box', x0, x1, y0, y1, z0: 0, z1: h });
+    if (mat) this.box((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, h, mat, { collide: false, occlude: true, kind: 'deck' });
+  }
+
+  /** 계단: axis 방향으로 dir(+1/-1) 쪽이 높아짐. 단마다 바닥부터 채운 직육면체 */
+  _stairs(x0, x1, y0, y1, axis, dir, n, rise, mat) {
+    const len = axis === 'x' ? x1 - x0 : y1 - y0;
+    const tread = len / n;
+    this.terrain.push({ type: 'stairs', x0, x1, y0, y1, axis, dir, n, rise, tread });
+    const geos = [];
+    for (let k = 1; k <= n; k++) {
+      // k 번째 단: 낮은 끝에서 (k-1)*tread ~ k*tread
+      const a = (k - 1) * tread, b = k * tread;
+      let sx0, sx1, sy0, sy1;
+      if (axis === 'x') { sy0 = y0; sy1 = y1; if (dir > 0) { sx0 = x0 + a; sx1 = x0 + b; } else { sx0 = x1 - b; sx1 = x1 - a; } }
+      else { sx0 = x0; sx1 = x1; if (dir > 0) { sy0 = y0 + a; sy1 = y0 + b; } else { sy0 = y1 - b; sy1 = y1 - a; } }
+      const h = k * rise;
+      this.terrainColliders.push({ type: 'box', x0: sx0, x1: sx1, y0: sy0, y1: sy1, z0: 0, z1: h });
+      geos.push(new THREE.BoxGeometry(sx1 - sx0, sy1 - sy0, h).translate((sx0 + sx1) / 2, (sy0 + sy1) / 2, h / 2));
+      // 단 끝 노란 미끄럼 방지 띠
+      const nose = axis === 'x' ? new THREE.BoxGeometry(0.05, sy1 - sy0, 0.005) : new THREE.BoxGeometry(sx1 - sx0, 0.05, 0.005);
+      const nx = axis === 'x' ? (dir > 0 ? sx0 + 0.025 : sx1 - 0.025) : (sx0 + sx1) / 2;
+      const ny = axis === 'y' ? (dir > 0 ? sy0 + 0.025 : sy1 - 0.025) : (sy0 + sy1) / 2;
+      this._stairNose = this._stairNose || [];
+      this._stairNose.push(nose.translate(nx, ny, h + 0.003));
+    }
+    const m = new THREE.Mesh(mergeGeometries(geos), mat);
+    m.castShadow = true; m.receiveShadow = true;
+    this.scene.add(m);
+    const nm = new THREE.Mesh(mergeGeometries(this._stairNose), this.mats.yellow);
+    this._stairNose = null;
+    this.scene.add(nm);
+  }
+
+  /** 경사로: axis 방향으로 dir 쪽이 높아짐, 최고 높이 h */
+  _ramp(x0, x1, y0, y1, axis, dir, h, mat) {
+    const len = axis === 'x' ? x1 - x0 : y1 - y0;
+    this.terrain.push({ type: 'ramp', x0, x1, y0, y1, axis, dir, h, len });
+    // 쐐기 6점: 높은 끝 윗변 2점 + 바닥 4점
+    let hi;
+    if (axis === 'y') hi = dir > 0 ? [[x0, y1], [x1, y1]] : [[x0, y0], [x1, y0]];
+    else hi = dir > 0 ? [[x1, y0], [x1, y1]] : [[x0, y0], [x0, y1]];
+    const base = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    const pts = [...base.map(([x, y]) => [x, y, 0]), ...hi.map(([x, y]) => [x, y, h])];
+    this.terrainColliders.push({ type: 'hull', points: pts.flat() });
+    // 메시: 경사면 + 옆면 + 높은 끝 면
+    const lo = base.filter(([x, y]) => !hi.some(([a, b]) => a === x && b === y));
+    const [L0, L1] = lo, [H0, H1] = hi;
+    const v = (p, z) => [p[0], p[1], z];
+    const tri = [];
+    const quad = (a, b, c, d) => tri.push(a, b, c, a, c, d);
+    // 경사면: L0,L1(바닥) - H1,H0(위). 정렬은 아래에서 법선 계산 후 위를 보게 보정
+    quad(v(L0, 0), v(L1, 0), v(H1, h), v(H0, h));
+    quad(v(H0, 0), v(H1, 0), v(H1, h), v(H0, h));
+    tri.push(v(L0, 0), v(H0, 0), v(H0, h));
+    tri.push(v(L1, 0), v(H1, h), v(H1, 0));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3));
+    g.computeVertexNormals();
+    const m = new THREE.Mesh(g, mat.clone());
+    m.material.side = THREE.DoubleSide;
+    m.castShadow = true; m.receiveShadow = true;
+    this.scene.add(m);
+  }
+
+  /** 난간(시각) + 충돌 장애물. (x0,y0)->(x1,y1), 양 끝 지면 높이 z0/z1 위에 높이 1.0 m */
+  _railing(x0, y0, x1, y1, za, zb, geos) {
+    const L = Math.hypot(x1 - x0, y1 - y0), ang = Math.atan2(y1 - y0, x1 - x0);
+    const n = Math.max(1, Math.round(L / 1.2));
+    for (let i = 0; i <= n; i++) {
+      const s = i / n, x = x0 + (x1 - x0) * s, y = y0 + (y1 - y0) * s, z = za + (zb - za) * s;
+      geos.push(new THREE.CylinderGeometry(0.025, 0.025, 1.0, 6).rotateX(Math.PI / 2).translate(x, y, z + 0.5));
+    }
+    for (const hz of [1.0, 0.5]) {
+      const dz = zb - za, len3 = Math.hypot(L, dz);
+      const bar = new THREE.CylinderGeometry(0.02, 0.02, len3, 6); // y 축 막대
+      bar.rotateX(Math.atan2(dz, L)); // 기울기 (진행 방향으로 dz 만큼 오름)
+      bar.rotateZ(ang - Math.PI / 2);
+      bar.translate((x0 + x1) / 2, (y0 + y1) / 2, (za + zb) / 2 + hz);
+      geos.push(bar);
+    }
+    const o = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx: L / 2, hy: 0.03, rot: ang, z0: 0, z1: Math.max(za, zb) + 1.0, occlude: false, collide: true, kind: 'railing' };
+    this.obstacles.push(o);
+  }
+
+  /** 내비 전용 가장자리 (물리 충돌 없음): 자율 주행이 낭떠러지로 가지 않게 */
+  _navEdge(x0, y0, x1, y1) {
+    const L = Math.hypot(x1 - x0, y1 - y0), ang = Math.atan2(y1 - y0, x1 - x0);
+    this.obstacles.push({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx: L / 2, hy: 0.03, rot: ang, z0: 0, z1: 0.6, occlude: false, collide: true, phys: false, kind: 'edge' });
+  }
+
+  /** 탱크 설비 북쪽 점검 데크: 높이 1.05 m, 동쪽 계단 7단(단 높이 0.15 m), 북쪽 경사로(약 10°), 남쪽은 난간 없는 하역 모서리 */
+  _inspectionDeck() {
+    const M = this.mats;
+    const H = 1.05;
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0x8a9099, roughness: 0.8, metalness: 0.3 });
+    const X0 = -19, X1 = -13, Y0 = -15.5, Y1 = -12;
+    this._terrainBox(X0, X1, Y0, Y1, H, deckMat);
+    // 계단: x -13 ~ -10.9 (7단 x 0.30 m), 서쪽(-x)으로 올라감
+    const SY0 = -15.4, SY1 = -13.0;
+    this._stairs(X1, X1 + 2.1, SY0, SY1, 'x', -1, 7, 0.15, deckMat);
+    // 경사로: y -12 ~ -6.2, 남쪽(-y)으로 올라감
+    const RX0 = -18.8, RX1 = -16.4;
+    this._ramp(RX0, RX1, Y1, Y1 + 5.8, 'y', -1, H, deckMat);
+    const rail = [];
+    // 데크 난간 (계단/경사로 입구 제외)
+    this._railing(X0, Y0, X0, Y1, H, H, rail);
+    this._railing(X0, Y1, RX0, Y1, H, H, rail);
+    this._railing(RX1, Y1, X1, Y1, H, H, rail);
+    this._railing(X1, Y1, X1, SY1, H, H, rail);
+    this._railing(X1, SY0, X1, Y0, H, H, rail);
+    // 계단 양옆 난간 (경사)
+    this._railing(X1, SY0, X1 + 2.1, SY0, H, 0.15, rail);
+    this._railing(X1, SY1, X1 + 2.1, SY1, H, 0.15, rail);
+    // 경사로 양옆 난간
+    this._railing(RX0, Y1, RX0, Y1 + 5.8, H, 0, rail);
+    this._railing(RX1, Y1, RX1, Y1 + 5.8, H, 0, rail);
+    const rm = new THREE.Mesh(mergeGeometries(rail), M.yellow);
+    rm.castShadow = true;
+    this.scene.add(rm);
+    // 남쪽 하역 모서리: 난간 없음(넘어짐 실험용). 노란 경고띠 + 내비 전용 가장자리
+    this.box((X0 + X1) / 2, Y0 + 0.06, X1 - X0, 0.12, 0.01, M.yellow, { z0: H, collide: false, occlude: false, kind: 'stripe' });
+    this._navEdge(X0, Y0, X1, Y0);
+    // 모서리 아래 안전 콘 (동적 강체: 밀면 넘어짐)
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xff6a10, roughness: 0.6 });
+    for (let i = 0; i < 5; i++) {
+      const c = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.5, 12).rotateX(Math.PI / 2), coneMat);
+      c.position.set(X0 + 0.8 + i * 1.1, Y0 - 0.9, 0.25);
+      c.castShadow = true;
+      this.scene.add(c);
+      this.props.push({ mesh: c, shape: 'cone', r: 0.16, h: 0.5, mass: 1.5 });
+    }
+  }
+
+  /** 사무동 정문 앞 단상: 높이 0.45 m, 남쪽 계단 3단 */
+  _officeSteps() {
+    const mat = new THREE.MeshStandardMaterial({ color: 0xb8bcc2, roughness: 0.85 });
+    const X0 = -50, X1 = -44, Y0 = 9.6, Y1 = 12;
+    this._terrainBox(X0, X1, Y0, Y1, 0.45, mat);
+    this._stairs(X0, X1, Y0 - 0.9, Y0, 'y', 1, 3, 0.15, mat);
+    this._navEdge(X0, Y0 - 0.9, X0, Y1);
+    this._navEdge(X1, Y0 - 0.9, X1, Y1);
+  }
+
   inZone(name, x, y, m = 0) {
     const z = this.zones[name];
     return x > z.x0 + m && x < z.x1 - m && y > z.y0 + m && y < z.y1 - m;

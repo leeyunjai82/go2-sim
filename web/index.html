@@ -6,7 +6,7 @@
   <title>PiDog Web Simulator</title>
   <link rel="stylesheet" href="css/style.css">
   <script type="importmap">
-    { "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/" } }
+    { "imports": { "three": "./vendor/three/three.module.min.js", "three/addons/": "./vendor/three/addons/", "rapier": "./vendor/rapier/rapier.mjs" } }
   </script>
 </head>
 <body>
@@ -91,6 +91,17 @@
           <option value="-1">Speed -1</option><option value="0" selected>Speed 0</option><option value="1">Speed 1</option>
         </select>
       </div>
+    </section>
+
+    <section>
+      <h2>물리 <small>(Rapier · 중력/충돌/계단/넘어짐)</small></h2>
+      <div class="grid3" id="physBtns">
+        <button data-push="0.8" title="옆에서 약하게 밀기: 몇 걸음 밀려남">밀기 약</button>
+        <button data-push="2.2" class="danger" title="옆에서 세게 밀기: 넘어짐">밀기 강</button>
+        <button id="btnDeck" title="계단 7단으로 점검 데크(높이 1.05 m)에 올라감">데크 계단</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="autoRecovery" checked> 넘어지면 자동 복구 (AutoRecoverySet)</label>
+      <div id="physStatus" class="status-line"></div>
     </section>
 
     <section id="teleop">

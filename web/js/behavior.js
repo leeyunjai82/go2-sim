@@ -38,6 +38,8 @@ export class Autonomy {
   ensureStanding() {
     const r = this.robot;
     if (r.standing) return true;
+    // 넘어진 상태: 복구는 로봇 자체(AutoRecovery) 또는 사용자의 RecoveryStand 로만
+    if (r.fallen) { this.status = r.autoRecovery ? '넘어짐 — 자동 복구 대기' : '넘어짐 — RecoveryStand 필요 (자동 복구 꺼짐)'; return false; }
     if (!r.anim && r.ctrl !== 'lowlevel') {
       if (r.mode === MODE.JOINT_LOCK) this.call('BalanceStand');
       else this.call('RecoveryStand');

@@ -27,10 +27,22 @@ class App {
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.camMode = 'follow';
 
+    const params = new URLSearchParams(location.search);
     await preloadModels(); // 사람/차량 CC0 모델 (없으면 절차적 모델)
     this.world = new World(this.scene);
+    // 물리 엔진 (Rapier WASM). 로드 실패 또는 ?physics=0 이면 2D 충돌 + 해석적 지면 높이로 동작
+    this.physics = null;
+    if (params.get('physics') !== '0') {
+      try {
+        const { Physics } = await import('./physics.js');
+        this.physics = await Physics.create(this.world);
+      } catch (e) {
+        console.warn('물리 엔진 로드 실패, 간이 충돌로 동작', e);
+      }
+    }
     this.robot = new PiDog(this.scene, this.world);
     await this.robot.load('assets/pidog.glb');
+    if (this.physics) this.physics.initRobot(this.world.dock.x, this.world.dock.y, 0);
     this.perception = new Perception(this.renderer, this.scene, this.robot, this.world);
     this.perception.sources = () => [...this.agents, ...this.anomalies, ...this.world.detectables];
     this.auto = new Autonomy(this);
@@ -46,6 +58,12 @@ class App {
         const p = Object.keys(ev.param || {}).length ? ` ${JSON.stringify(ev.param)}` : '';
         this.log(ev.source === 'sdk' ? 'sdk' : 'mode', `${ev.source === 'sdk' ? 'SDK' : 'UI'} → ${ev.api}${p}${ev.code ? ` (code ${ev.code})` : ''}`);
       }
+      if (ev.type === 'fall') {
+        const where = `(${this.robot.pos.x.toFixed(1)}, ${this.robot.pos.y.toFixed(1)})`;
+        if (ev.state === 'start') this.log('warn', `로봇 넘어짐 ${where} — RecoveryStand 필요`);
+        else if (ev.state === 'recover') this.log('mode', '넘어짐 복구 시작 (RecoveryStand)');
+        else if (ev.state === 'recovered') this.log('info', '넘어짐 복구 완료 → 기립');
+      }
     });
 
     this._initUI();
@@ -53,7 +71,6 @@ class App {
     addEventListener('resize', () => this._resize());
     $('loading').remove();
 
-    const params = new URLSearchParams(location.search);
     this.loadScenario(params.get('scenario') || 'security');
     const local = ['localhost', '127.0.0.1'].includes(location.hostname);
     const bridgeUrl = params.get('bridge') || (local ? `ws://${location.hostname}:8765` : null);
@@ -186,6 +203,17 @@ class App {
       b.onclick = () => this.teleop.request(SPORT_ID[b.dataset.api], {});
     }
     $('speedLevel').onchange = (e) => this.teleop.request(SPORT_ID.SpeedLevel, { data: +e.target.value });
+    // 물리: 외력(옆에서 밀기), 자동 복구 설정은 SportClient.AutoRecoverySet 과 같은 요청
+    for (const b of $('physBtns').querySelectorAll('button[data-push]')) {
+      b.onclick = () => {
+        const r = this.robot, v = +b.dataset.push;
+        const res = r.push(Math.sin(r.yaw) * v, -Math.cos(r.yaw) * v); // 왼쪽에서 오른쪽으로
+        this.log('info', `외력: 옆에서 ${v.toFixed(1)} m/s 로 밀기 → ${{ fall: '넘어짐', stagger: '밀려남', ignored: '변화 없음' }[res]}`);
+      };
+    }
+    $('btnDeck').onclick = () => this.auto.setMode('goto', { x: -16, y: -13.8 });
+    $('autoRecovery').onchange = (e) => this.teleop.request(SPORT_ID.AutoRecoverySet, { data: e.target.checked });
+    if (!this.physics) $('physBtns').querySelectorAll('button[data-push]').forEach((b) => { b.disabled = true; });
     for (const b of $('camModes').querySelectorAll('button')) {
       b.onclick = () => {
         this.camMode = b.dataset.cam;
@@ -310,11 +338,17 @@ class App {
     const pk = this.world.zones.park;
     const [px0, py0] = this._w2m(pk.x0, pk.y1), [px1, py1] = this._w2m(pk.x1, pk.y0);
     g.fillStyle = '#2f4a2a'; g.fillRect(px0, py0, px1 - px0, py1 - py0);
+    // 높이 지형 (데크/계단/경사로)
+    for (const t of this.world.terrain) {
+      const [ax, ay] = this._w2m(t.x0, t.y1), [bx, by] = this._w2m(t.x1, t.y0);
+      g.fillStyle = t.type === 'box' ? '#5d6878' : t.type === 'stairs' ? '#8a93a3' : '#737d8c';
+      g.fillRect(ax, ay, bx - ax, by - ay);
+    }
     for (const o of this.world.obstacles) {
       if (!o.collide && o.kind !== 'canopy') continue;
       if (o.kind === 'canopy') continue;
       g.fillStyle = { wall: '#c9ccd1', rack: '#4a78c0', container: '#b0703a', car: '#7a8290', building: '#8a95a5',
-        tree: '#4d8a3e', bush: '#3d7032', fence: '#6a7078', fire: '#ff8020', box: '#ffd23b' }[o.kind] || '#777';
+        tree: '#4d8a3e', bush: '#3d7032', fence: '#6a7078', fire: '#ff8020', box: '#ffd23b', railing: '#d8b020', edge: '#ffd23b' }[o.kind] || '#777';
       g.save();
       const [cx, cy] = this._w2m(o.cx, o.cy);
       g.translate(cx, cy); g.rotate(-o.rot);
@@ -388,6 +422,10 @@ class App {
       ['위치', this.world.zoneAt(r.pos.x, r.pos.y)],
       ['SpeedLevel', r.speedLevel],
     ];
+    $('physStatus').textContent = !this.physics ? '물리 엔진 없음 (간이 충돌)'
+      : r.fallen ? (r.fall && r.fall.rec ? '복구 중...' : r.fall && r.fall.settled ? '넘어짐 — RecoveryStand 대기' : '넘어지는 중')
+        : `지면 ${r.groundRef.toFixed(2)} m${r.onStair ? ' · 계단 모드 (감속, 발 높이 11 cm)' : ''}${r.blocked ? ' · 충돌' : ''}`;
+    $('autoRecovery').checked = r.autoRecovery;
     $('state').innerHTML = kv.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
     $('socBar').style.width = `${r.soc}%`;
     $('socBar').style.background = r.soc < 20 ? 'var(--alert)' : r.charging ? 'var(--info)' : 'var(--acc)';
@@ -403,18 +441,19 @@ class App {
   // ------------------------------------------------------------ loop
   _updateCamera(dt) {
     const r = this.robot, cam = this.camera;
-    const target = new THREE.Vector3(r.pos.x, r.pos.y, 0.35);
+    const gz = r.groundRef;
+    const target = new THREE.Vector3(r.pos.x, r.pos.y, gz + 0.35);
     if (this.camMode === 'follow') {
       const yaw = r.yaw;
       // 카메라가 벽/랙 뒤로 들어가지 않도록 시선 검사 후 거리 단축
       let back = 3.4;
-      const eye = (b) => ({ x: r.pos.x - Math.cos(yaw) * b, y: r.pos.y - Math.sin(yaw) * b, z: 0.5 + b * 0.38 });
-      const from = { x: r.pos.x, y: r.pos.y, z: 0.5 };
+      const eye = (b) => ({ x: r.pos.x - Math.cos(yaw) * b, y: r.pos.y - Math.sin(yaw) * b, z: gz + 0.5 + b * 0.38 });
+      const from = { x: r.pos.x, y: r.pos.y, z: gz + 0.5 };
       while (back > 1.0 && this.world.segmentBlocked(from, eye(back))) back -= 0.3;
       const e = eye(back);
       const want = new THREE.Vector3(e.x, e.y, e.z);
       cam.position.lerp(want, 1 - Math.exp(-dt * 3));
-      cam.lookAt(target.x + Math.cos(yaw), target.y + Math.sin(yaw), 0.4);
+      cam.lookAt(target.x + Math.cos(yaw), target.y + Math.sin(yaw), gz + 0.4);
     } else if (this.camMode === 'top') {
       cam.position.lerp(new THREE.Vector3(r.pos.x, r.pos.y - 0.01, 40), 1 - Math.exp(-dt * 4));
       cam.lookAt(r.pos.x, r.pos.y, 0);
@@ -434,6 +473,7 @@ class App {
     for (const a of this.agents) a.update(dt, this.robot);
     for (const a of this.anomalies) a.update(dt);
     this.scenario.update(this, dt);
+    if (this.physics) this.physics.step(dt);
     const newly = this.perception.update(dt);
     if (newly && newly.length) this.auto.onDetections(newly);
     this.world.follow(this.robot.pos.x, this.robot.pos.y);

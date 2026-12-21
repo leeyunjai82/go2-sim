@@ -81,6 +81,8 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 | 자율 모드 | 대기(좌우 감시), 순찰(체크포인트 감시), 이동(미니맵 클릭/바닥 더블클릭), 추적·대응, 이상 확인, 복귀·충전(배터리 15% 미만 자동 복귀), 수동(방향키), SDK 외부 제어 |
 | 텍스처 | `web/assets/textures/` 에 이미지를 넣으면 자동 적용 (없으면 코드 생성 텍스처). 목록·프롬프트는 [docs/asset_prompts.md](docs/asset_prompts.md) |
 | 3D 모델 | 사람(애니메이션: 걷기·뛰기·대기·웅크림·쓰러짐, 손들기·손흔들기), 승용차 5종, 벤치는 CC0 모델 (`web/assets/models/`). 파일이 없으면 코드 생성 모델로 대체. 지게차는 코드 생성 모델 |
+| 물리 | Rapier 3D(WASM). 중력, 벽·난간·사람과 충돌, 콘·낙하 상자(동적 강체) 밀기/넘어뜨리기. 모서리에서 떨어지거나 세게 밀리면 넘어지고(동적 강체), `RecoveryStand` 또는 자동 복구(`AutoRecoverySet`)로 일어남. `?physics=0` 이면 2D 충돌로 동작 |
+| 계단/경사 | 탱크 설비 북쪽 점검 데크(높이 1.05 m): 동쪽 계단 7단(단 0.15 m × 0.30 m), 북쪽 경사로(약 10°), 남쪽은 난간 없는 모서리. 사무동 정문 단상 계단 3단. 발 디딤 탐색(단 모서리 회피), 지형 기울기에 맞춘 몸체 자세, 계단 모드(감속·발 높이 11 cm). 보안 순찰 경로에 포함 |
 | 카메라 | 전방 카메라 PiP + 탐지 박스, `GetImageSample` 로 640×360 JPEG 제공 |
 | 탐지 | 웹 내장 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영). 실제 신경망 탐지는 클라이언트에서 카메라 프레임으로 수행 (예제 04) |
 
@@ -101,7 +103,8 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 
 ## 실기와 다른 점 / 확인 필요
 
-- **물리 엔진 없음.** 몸체는 속도 명령을 적분하는 기구학 모델, 다리는 trot 보행 + IK. 미끄러짐·넘어짐·계단 없음. 토크(`tau_est`)와 `foot_force` 는 정적 추정치이며 단위는 실기와 다를 수 있음.
+- **보행은 기구학 모델 + 물리 충돌.** 몸체는 속도 명령을 적분하고, 충돌·밀기는 Rapier 캐릭터 컨트롤러(몸통 높이 원기둥), 다리는 trot 보행 + IK + 발 디딤 지형 탐색. 관절 토크로 균형을 잡는 동역학 보행이 아니므로 미끄러짐·발 헛디딤은 없음. 넘어진 뒤에만 몸 전체가 동역학 강체(약 15 kg 상자 2개)로 바뀜. 토크(`tau_est`)와 `foot_force` 는 정적 추정치이며 단위는 실기와 다를 수 있음.
+- 계단 오르기 한계(단 높이 0.15 m, 몸 중심 대비 0.35 m 이내 디딤), 넘어짐 기준(낙차 0.5 m, 옆 밀기 1.2 m/s), 자동 복구 기본값(켜짐)은 시뮬 값. 실기 Go2 의 계단 성능·넘어짐 판정·`AutoRecoverySet` 기본값은 확인 필요. 넘어진 동안 시뮬은 `RecoveryStand`/`Damp`/`StopMove`/설정 API 만 받음 (실기 동작 확인 필요).
 - **SLAM 아님.** 내장 순찰/이동은 월드 형상에서 만든 기지(旣知) 점유 격자(0.5 m) + A*, 위치는 시뮬 정답 좌표. SDK 쪽 `position` 은 실기처럼 출발점 기준 오도메트리로 쓰면 됨.
 - `Move` 명령 유지 시간 1.0 s 후 정지(시뮬 설정값). 실기 동작은 펌웨어 확인 필요 — 예제와 방향키는 20 Hz 로 계속 송신.
 - 시뮬 속도: 방향키 전진 1.2 m/s(Shift 1.9), 순찰 1.5 m/s, 추적 2.6 m/s, SpeedLevel 0/1 상한 2.0/3.0 m/s. 실기 최고 속도와 권장 범위는 확인 필요. 실기 릴레이 상한(0.6 m/s)은 첫 시험용 보수값.
@@ -119,8 +122,9 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 
 ```
 web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 없음, three.js r170 동봉)
-  js/robot.js           기구학(FK/IK), trot 보행, Sport API 상태기계
-  js/world.js           월드, 충돌/가림 판정, 점유 격자
+  js/robot.js           기구학(FK/IK), trot 보행, 발 디딤/지형 자세, 넘어짐·복구, Sport API 상태기계
+  js/physics.js         물리 엔진 (Rapier): 정적 충돌체, 동적 소품, 캐릭터 컨트롤러, 넘어짐 강체
+  js/world.js           월드, 지형(데크/계단/경사로) 높이, 충돌/가림 판정, 점유 격자
   js/nav.js             A* + 경로 추종 (출력 = Move(vx, vy, vyaw))
   js/perception.js      전방 카메라 렌더/JPEG, 시뮬 탐지기
   js/behavior.js        자율 행동
@@ -150,5 +154,6 @@ python tools/convert_meshes.py unitree_mujoco/unitree_robots/go2/assets web/asse
 
 - 로봇 메시·기구학 파라미터: unitree_mujoco (BSD-3-Clause, `web/assets/LICENSE-unitree_mujoco.txt`)
 - three.js r170 (MIT, `web/vendor/three/LICENSE`)
+- Rapier 3D `@dimforge/rapier3d-compat` 0.21.0 (Apache-2.0, `web/vendor/rapier/LICENSE`)
 - 3D 모델: Quaternius Animated Human, Rgsdev Free Low Poly Vehicles Pack, Poly Haven Painted Wooden Bench — 모두 CC0 (`web/assets/models/LICENSES.md`)
 - YOLOv8 가중치는 포함하지 않음 (AGPL-3.0)

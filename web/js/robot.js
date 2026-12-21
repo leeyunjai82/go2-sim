@@ -1,4 +1,5 @@
 // PiDog 로봇 모델 (Unitree Go2 기구학/메시 기반): 메시 로딩, 기구학(FK/IK), trot 보행, Sport API 상태기계.
+// 물리(physics.js)가 있으면: 충돌/계단 오르기/중력/낙하는 Rapier 캐릭터 컨트롤러, 넘어지면 동역학 강체.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { CFG, LEGS, MODE, GAIT } from './config.js';
@@ -8,6 +9,10 @@ const IS_FRONT = { FR: true, FL: true, RR: false, RL: false };
 const PAIR_PHASE = { FR: 0, RL: 0, FL: 0.5, RR: 0.5 }; // trot 대각 쌍
 const G = 9.81;
 const MASS = 15.2; // go2.xml 링크 질량 합 (6.921 + 4*(0.678+1.152+0.241))
+const FOOT_DX = 2 * 0.1934, FOOT_DY = 2 * (0.0465 + 0.0955); // 앞뒤/좌우 발 간격 [m]
+const STEP_REACH = 0.35;   // 몸 중심 지면 대비 발을 디딜 수 있는 높이 차 [m] (시뮬 값)
+const FALL_DROP = CFG.fallDrop; // 이 높이 이상 떨어지면 넘어짐 [m]
+const PUSH_FALL = 1.2;     // 이 속도 이상으로 밀리면 넘어짐 [m/s] (시뮬 값)
 
 // unitree_sdk2py/go2/sport/sport_api.py 의 API ID
 export const SPORT_API = {
@@ -24,6 +29,9 @@ export const SPORT_API = {
 export const SPORT_ID = Object.fromEntries(Object.entries(SPORT_API).map(([k, v]) => [v, +k]));
 
 export const RPC_ERR_SERVER_API_NOT_IMPL = 3203; // unitree_sdk2py/rpc/internal.py
+
+// 넘어진 상태에서 받는 API (나머지는 무시)
+const FALLEN_OK = new Set(['RecoveryStand', 'Damp', 'StopMove', 'SpeedLevel', 'AutoRecoverySet', 'AutoRecoveryGet', 'SwitchJoystick', 'SwitchAvoidMode']);
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (s) => s * s * (3 - 2 * s);
@@ -73,8 +81,9 @@ const LIE_Q = LEGS.flatMap(() => CFG.poseLie);
 const DAMP_Q = LEGS.flatMap((l) => [SIDE[l] * 0.3, 1.36, -2.65]);
 const SIT_Q = LEGS.flatMap((l) => (IS_FRONT[l] ? [0, 0.45, -0.9] : [0, 1.6, -2.6]));
 export const STAND_HEIGHT = -legFK('FL', CFG.poseStand).z + CFG.footRadius;
+const LIE_HEIGHT = -legFK('FL', CFG.poseLie).z + CFG.footRadius;
 
-/** 지면에 닿은 발들로 평면을 맞춰 몸체 높이/roll/pitch 계산 */
+/** 지면에 닿은 발들로 평면을 맞춰 몸체 높이/roll/pitch 계산 (평지 기준) */
 function bodyFromFeet(q, ground) {
   const pts = [];
   const v = new THREE.Vector3();
@@ -120,7 +129,7 @@ export class PiDog {
     this.dq = new Array(12).fill(0);
     this.tau = new Array(12).fill(0);
 
-    this.ctrl = 'joint';           // joint | loco | lowlevel
+    this.ctrl = 'joint';           // joint | loco | lowlevel | fallen
     this.mode = MODE.LIE_DOWN;
     this.gaitType = GAIT.IDLE;
     this.progress = 0;
@@ -128,6 +137,7 @@ export class PiDog {
     this.gaitPeriod = CFG.gaitPeriod;
     this.footRaise = CFG.footRaise;
     this.motionMode = 'normal';
+    this.autoRecovery = true;      // AutoRecoverySet/Get (시뮬 기본값. 실기 기본값은 확인 필요)
 
     this.cmd = { vx: 0, vy: 0, wz: 0, t: -1e9 };
     this.vel = { vx: 0, vy: 0, wz: 0 };    // 몸체 좌표계 실제 속도
@@ -137,12 +147,20 @@ export class PiDog {
     this.gyro = new THREE.Vector3();
     this.euler = { r: 0, p: 0, y: 0 };      // Euler API 목표
     this.eulerCur = { r: 0, p: 0, y: 0 };
-    this.bodyH = STAND_HEIGHT;
+    this.bodyH = STAND_HEIGHT;              // 지면 기준 몸체 높이
     this.blocked = false;
     this.lowcmd = null;
     this.time = 0;
     this.soc = 100;
     this.charging = false;
+
+    // 지형
+    this.groundRef = 0;            // 발 아래 지면 평균 높이 (필터)
+    this.vz = 0;                   // 단차 낙하 속도
+    this.terrP = 0; this.terrR = 0; // 지형 기울기에 맞춘 pitch/roll
+    this.footGround = [0, 0, 0, 0];
+    this.onStair = false;
+    this.fall = null;              // 넘어짐 상태 {t, still, settled, rec, recoverReq}
 
     this.anim = null;
     this.gait = null;
@@ -157,6 +175,12 @@ export class PiDog {
 
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   _emit(ev) { for (const fn of this.listeners) fn(ev); }
+
+  /** 물리 엔진(로봇 컨트롤러 초기화됨) 또는 null */
+  get phys() {
+    const p = this.world.physics;
+    return p && p.robot ? p : null;
+  }
 
   async load(url) {
     const gltf = await new GLTFLoader().loadAsync(url);
@@ -267,13 +291,14 @@ export class PiDog {
     const name = SPORT_API[apiId];
     if (!name) return { code: RPC_ERR_SERVER_API_NOT_IMPL };
     if (this.ctrl === 'lowlevel' && apiId !== 1001) return { code: 0 }; // sport 모드 해제 중
+    if (this.ctrl === 'fallen' && !FALLEN_OK.has(name)) return { code: 0 }; // 넘어진 동안은 복구 명령만 받음
     const standingModes = [MODE.IDLE, MODE.BALANCE_STAND, MODE.POSE, MODE.LOCOMOTION, MODE.JOINT_LOCK];
     const isStanding = standingModes.includes(this.mode) && !this.anim;
     const ev = { type: 'sport', api: name, apiId, param, source };
     let code = 0, data;
     switch (name) {
       case 'Damp':
-        this._toJoint(DAMP_Q, 0.7, [1, 1, 1, 1], MODE.DAMPING, null, (s) => s * s);
+        if (this.ctrl !== 'fallen') this._toJoint(DAMP_Q, 0.7, [1, 1, 1, 1], MODE.DAMPING, null, (s) => s * s);
         break;
       case 'BalanceStand':
         if (isStanding) this._enterLoco(MODE.BALANCE_STAND);
@@ -290,7 +315,8 @@ export class PiDog {
         this._toJoint(LIE_Q, 1.4, [1, 1, 1, 1], MODE.LIE_DOWN);
         break;
       case 'RecoveryStand':
-        this._standUp(MODE.BALANCE_STAND, MODE.RECOVERY_STAND);
+        if (this.ctrl === 'fallen') this._requestRecovery();
+        else this._standUp(MODE.BALANCE_STAND, MODE.RECOVERY_STAND);
         break;
       case 'Euler': {
         const L = CFG.eulerLimit;
@@ -331,8 +357,9 @@ export class PiDog {
       case 'StaticWalk': this.gaitPeriod = 0.6; break;
       case 'TrotRun': this.gaitPeriod = 0.32; break;
       case 'EconomicGait': case 'FreeWalk': case 'ClassicWalk': this.gaitPeriod = CFG.gaitPeriod; break;
-      case 'SwitchJoystick': case 'AutoRecoverySet': case 'SwitchAvoidMode': break;
-      case 'AutoRecoveryGet': data = { data: true }; break;
+      case 'AutoRecoverySet': this.autoRecovery = !!param.data; break;
+      case 'AutoRecoveryGet': data = { data: this.autoRecovery }; break;
+      case 'SwitchJoystick': case 'SwitchAvoidMode': break;
       default:
         code = RPC_ERR_SERVER_API_NOT_IMPL; // 플립/점프/물구나무 등은 시뮬 미지원
     }
@@ -344,6 +371,7 @@ export class PiDog {
   setMotionMode(name) {
     this.motionMode = name;
     if (!name) {
+      this._clearFall();
       this.ctrl = 'lowlevel';
       this.anim = null;
       this.gait = null;
@@ -360,6 +388,28 @@ export class PiDog {
   applyLowCmd(q, kp) {
     if (this.ctrl !== 'lowlevel') return;
     this.lowcmd = { q, kp };
+  }
+
+  /** 외력으로 밀기 (월드 좌표 속도 [m/s]). 약하면 몇 걸음 밀려나고, 강하면 넘어짐 */
+  push(vx, vy) {
+    if (this.ctrl === 'lowlevel' || this.ctrl === 'fallen') return 'ignored';
+    const v = Math.hypot(vx, vy);
+    if (v < 1e-3) return 'ignored';
+    const strong = v >= PUSH_FALL || (this.ctrl !== 'loco' && v >= 0.6);
+    if (strong && this.phys) {
+      const lin = new THREE.Vector3(this.velWorld.x + vx, this.velWorld.y + vy, 0.3);
+      const k = clamp(v * 2.5, 1.5, 6) / v;
+      this._startFall(lin, { x: -vy * k, y: vx * k, z: 0 });
+      return 'fall';
+    }
+    if (this.ctrl === 'loco') {
+      // 몸체 좌표로 바꿔 현재 속도에 더함 -> 보행이 따라 걸으며 가속 한계로 감쇠
+      const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+      this.vel.vx += vx * c + vy * s;
+      this.vel.vy += -vx * s + vy * c;
+      return 'stagger';
+    }
+    return 'ignored';
   }
 
   // ------------------------------------------------------------ transitions
@@ -446,10 +496,158 @@ export class PiDog {
     };
     this._bodyMatrix();
     LEGS.forEach((leg, i) => {
-      legFK(leg, this.q.slice(i * 3, i * 3 + 3), this.gait.anchor[i]).applyMatrix4(this._mBody);
-      this.gait.anchor[i].z = CFG.footRadius;
+      const a = this.gait.anchor[i];
+      legFK(leg, this.q.slice(i * 3, i * 3 + 3), a).applyMatrix4(this._mBody);
+      a.z = this.world.groundHeight(a.x, a.y) + CFG.footRadius;
     });
-    this.bodyH = this.pos.z;
+    this.bodyH = this.pos.z - this.groundRef;
+  }
+
+  // ------------------------------------------------------------ 넘어짐 / 복구
+  /** 동역학 강체로 전환해 쓰러짐 (linvel: 월드 선속도, angvel: 월드 각속도) */
+  _startFall(linvel, angvel) {
+    const ph = this.phys;
+    if (!ph || this.fall) return;
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.roll, this.pitch, this.yaw + (this.ctrl === 'loco' ? this.eulerCur.y : 0), 'ZYX'));
+    ph.startFall(this.pos, quat, linvel, angvel);
+    this.fall = { t: 0, still: 0, settled: false, rec: null, recoverReq: false };
+    this.ctrl = 'fallen';
+    this.gait = null; this.anim = null; this.dance = null;
+    this.cmd = { vx: 0, vy: 0, wz: 0, t: -1e9 };
+    this.vel = { vx: 0, vy: 0, wz: 0 };
+    this.eulerCur = { r: 0, p: 0, y: 0 };
+    this.mode = MODE.DAMPING;
+    this.gaitType = GAIT.IDLE;
+    this.progress = 0;
+    this._emit({ type: 'fall', state: 'start' });
+  }
+
+  _requestRecovery() {
+    const f = this.fall;
+    if (!f || f.rec) return;
+    if (f.settled) this._beginRecovery();
+    else f.recoverReq = true;
+  }
+
+  _beginRecovery() {
+    const f = this.fall;
+    const q0 = this.root.quaternion.clone();
+    // 몸체 x 축의 수평 방향을 복구 후 heading 으로 사용
+    const ax = new THREE.Vector3(1, 0, 0).applyQuaternion(q0);
+    const yaw = Math.hypot(ax.x, ax.y) > 0.2 ? Math.atan2(ax.y, ax.x) : this.yaw;
+    const g = this.world.groundHeight(this.pos.x, this.pos.y);
+    f.rec = {
+      t: 0, dur: 1.5, q0, yaw,
+      q1: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, yaw, 'ZYX')),
+      p0: this.pos.clone(), p1: new THREE.Vector3(this.pos.x, this.pos.y, g + LIE_HEIGHT),
+    };
+    this.mode = MODE.RECOVERY_STAND;
+    this.phys.endFall();
+    this._emit({ type: 'fall', state: 'recover' });
+  }
+
+  _updateFallen(dt) {
+    const f = this.fall, ph = this.phys;
+    f.t += dt;
+    const qTarget = f.rec ? LIE_Q : DAMP_Q;
+    const k = 1 - Math.exp(-dt * (f.rec ? 5 : 8));
+    for (let i = 0; i < 12; i++) this.q[i] += (qTarget[i] - this.q[i]) * k;
+    this.contact = [0, 0, 0, 0];
+    const e = new THREE.Euler();
+    if (f.rec) {
+      const r = f.rec;
+      r.t += dt;
+      const s = smooth(clamp(r.t / r.dur, 0, 1));
+      const qq = new THREE.Quaternion().slerpQuaternions(r.q0, r.q1, s);
+      this.pos.lerpVectors(r.p0, r.p1, s);
+      e.setFromQuaternion(qq, 'ZYX');
+      this.roll = e.x; this.pitch = e.y; this.yaw = e.z;
+      if (r.t >= r.dur) {
+        this.fall = null;
+        this.yaw = r.yaw; this.roll = 0; this.pitch = 0;
+        this.q = LIE_Q.slice();
+        this.groundRef = r.p1.z - LIE_HEIGHT;
+        if (ph) ph.placeRobot(this.pos.x, this.pos.y, this.groundRef);
+        this.ctrl = 'joint';
+        this.mode = MODE.LIE_DOWN;
+        this._standUp(MODE.BALANCE_STAND, MODE.RECOVERY_STAND);
+        this._emit({ type: 'fall', state: 'recovered' });
+      }
+      return;
+    }
+    const fp = ph && ph.fallenPose();
+    if (!fp) return;
+    this.pos.copy(fp.pos);
+    e.setFromQuaternion(fp.quat, 'ZYX');
+    this.roll = e.x; this.pitch = e.y; this.yaw = e.z;
+    this.groundRef = this.world.groundHeight(this.pos.x, this.pos.y);
+    if (fp.speed < 0.06 && fp.spin < 0.12) f.still += dt; else f.still = 0;
+    if (!f.settled && f.still > 0.5) {
+      f.settled = true;
+      this._emit({ type: 'fall', state: 'settled' });
+    }
+    if (f.settled && (f.recoverReq || (this.autoRecovery && f.still > 1.5))) this._beginRecovery();
+  }
+
+  /** 넘어짐 상태 강제 해제 (텔레포트/저수준 전환) */
+  _clearFall() {
+    if (!this.fall) return;
+    if (this.phys) this.phys.endFall();
+    this.fall = null;
+    this.roll = 0; this.pitch = 0;
+    this.groundRef = this.world.groundHeight(this.pos.x, this.pos.y);
+    if (this.phys) this.phys.placeRobot(this.pos.x, this.pos.y, this.groundRef);
+  }
+
+  // ------------------------------------------------------------ 지형
+  /** 발 위치(없으면 기본 발 위치) 아래 지면 높이로 기준 높이/기울기 갱신. dt=0 이면 즉시 */
+  _sampleTerrain(dt) {
+    const W = this.world, hs = this.footGround, v = new THREE.Vector3();
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    LEGS.forEach((leg, i) => {
+      nominalFoot(leg, v);
+      hs[i] = W.groundHeight(this.pos.x + v.x * c - v.y * s, this.pos.y + v.x * s + v.y * c);
+    });
+    const support = Math.max(...hs);
+    // 한쪽 발이 낭떠러지 위에 있을 때 몸이 꺼지지 않게: 가장 높은 발 기준 0.15 m 이내
+    const mean = Math.max((hs[0] + hs[1] + hs[2] + hs[3]) / 4, support - 0.15);
+    const dF = clamp((hs[0] + hs[1]) / 2 - (hs[2] + hs[3]) / 2, -0.22, 0.22);
+    const dL = clamp((hs[1] + hs[3]) / 2 - (hs[0] + hs[2]) / 2, -0.12, 0.12);
+    const tp = -Math.atan2(dF, FOOT_DX), tr = Math.atan2(dL, FOOT_DY);
+    const k = dt > 0 ? 1 - Math.exp(-dt * 10) : 1;
+    if (dt > 0 && mean < this.groundRef - 0.06) {
+      // 단차에서 내려섬: 중력 가속으로 떨어짐
+      this.vz -= G * dt;
+      this.groundRef = Math.max(mean, this.groundRef + this.vz * dt);
+    } else {
+      this.vz = 0;
+      this.groundRef += (mean - this.groundRef) * k;
+    }
+    this.terrP += (tp - this.terrP) * k;
+    this.terrR += (tr - this.terrR) * k;
+    return support;
+  }
+
+  /** 발 디딤 위치: 단 모서리를 피해 평평한 곳으로 앞뒤 최대 12 cm 이동, 닿을 수 없는 높이는 몸 쪽으로 당김 */
+  _foothold(p, yaw, hRef) {
+    const W = this.world, c = Math.cos(yaw), s = Math.sin(yaw), e = 0.035;
+    for (const d of [0, -0.04, 0.04, -0.08, 0.08, -0.12, 0.12]) {
+      const x = p.x + c * d, y = p.y + s * d;
+      const h = W.groundHeight(x, y);
+      if (Math.abs(h - hRef) > STEP_REACH) continue;
+      if (Math.abs(W.groundHeight(x - c * e, y - s * e) - h) > 0.01) continue;
+      if (Math.abs(W.groundHeight(x + c * e, y + s * e) - h) > 0.01) continue;
+      return p.set(x, y, h + CFG.footRadius);
+    }
+    // 평평한 곳이 없으면 닿을 수 있는 곳까지 몸 중심 쪽으로
+    const x0 = p.x, y0 = p.y;
+    for (let k = 0; k <= 6; k++) {
+      const t = k / 6;
+      const x = x0 + (this.pos.x - x0) * t * 0.5, y = y0 + (this.pos.y - y0) * t * 0.5;
+      const h = W.groundHeight(x, y);
+      if (Math.abs(h - hRef) <= STEP_REACH) return p.set(x, y, h + CFG.footRadius);
+    }
+    return p.set(x0, y0, hRef + CFG.footRadius);
   }
 
   // ------------------------------------------------------------ update
@@ -462,9 +660,13 @@ export class PiDog {
     const yawPrev = this.yaw, rollPrev = this.roll, pitchPrev = this.pitch;
     const posPrev = this.pos.clone();
 
-    if (this.ctrl === 'joint') this._updateJoint(dt);
+    if (this.ctrl === 'fallen') this._updateFallen(dt);
     else if (this.ctrl === 'loco') this._updateLoco(dt);
-    else this._updateLowLevel(dt);
+    else {
+      this._sampleTerrain(dt);
+      if (this.ctrl === 'joint') this._updateJoint(dt);
+      else this._updateLowLevel(dt);
+    }
 
     // 측정값
     for (let i = 0; i < 12; i++) this.dq[i] = (this.q[i] - this.qPrev[i]) / dt;
@@ -506,12 +708,13 @@ export class PiDog {
     if (this.ctrl === 'joint') this._applyJointPose(this.q, ground);
   }
 
+  /** 관절각으로 몸체 높이/자세 (지면 높이와 기울기 반영) */
   _applyJointPose(q, ground) {
     const g = ground.filter(Boolean).length >= 3 ? ground : [1, 1, 1, 1];
     const b = bodyFromFeet(q, g);
-    this.pos.z = b.height;
-    this.roll = b.roll;
-    this.pitch = b.pitch;
+    this.pos.z = this.groundRef + b.height;
+    this.roll = b.roll + this.terrR;
+    this.pitch = b.pitch + this.terrP;
     this.contact = ground.map((x) => (x ? 1 : 0));
   }
 
@@ -537,14 +740,18 @@ export class PiDog {
 
   _updateLoco(dt) {
     const g = this.gait;
-    // 명령 속도 (타임아웃 포함)
+    const W = this.world;
+    // 명령 속도 (타임아웃 포함). 계단 위에서는 감속
+    this.onStair = W.onStairs(this.pos.x, this.pos.y, 0.5);
     const lim = CFG.speedLimit[String(this.speedLevel)];
     let cvx = 0, cvy = 0, cwz = 0;
     if (this.time - this.cmd.t < CFG.moveTimeout && this.mode !== MODE.POSE) {
       cvx = clamp(this.cmd.vx, -lim[1], lim[0]);
       cvy = clamp(this.cmd.vy, -lim[2], lim[2]);
       cwz = clamp(this.cmd.wz, -lim[3], lim[3]);
+      if (this.onStair) { cvx = clamp(cvx, -0.4, 0.6); cvy = clamp(cvy, -0.3, 0.3); cwz = clamp(cwz, -1.0, 1.0); }
     }
+    this.footRaise = this.onStair ? 0.11 : CFG.footRaise;
     const acc = CFG.accel;
     const ramp = (cur, tgt, a) => cur + clamp(tgt - cur, -a * dt, a * dt);
     this.vel.vx = ramp(this.vel.vx, cvx, acc[0]);
@@ -556,12 +763,20 @@ export class PiDog {
       this.mode = MODE.BALANCE_STAND;
     }
 
-    // 몸체 이동 + 충돌
+    // 몸체 이동 + 충돌 (물리: 캐릭터 컨트롤러가 벽/계단/경사/중력 처리, 없으면 2D 충돌)
     this.yaw = wrapPi(this.yaw + this.vel.wz * dt);
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     const dx = (this.vel.vx * c - this.vel.vy * s) * dt;
     const dy = (this.vel.vx * s + this.vel.vy * c) * dt;
-    const res = this.world.resolveCircle(this.pos.x + dx, this.pos.y + dy, CFG.robotRadius);
+    const ph = this.phys;
+    let res;
+    if (ph) {
+      const pv = { x: cvx * c - cvy * s, y: cvx * s + cvy * c };
+      const m = ph.moveRobot(dx, dy, dt, (x, y) => W.groundHeight(x, y), pv);
+      res = { x: m.x, y: m.y, hit: m.blocked };
+    } else {
+      res = this.world.resolveCircle(this.pos.x + dx, this.pos.y + dy, CFG.robotRadius);
+    }
     this.blocked = res.hit;
     if (res.hit) {
       const ax = res.x - this.pos.x, ay = res.y - this.pos.y;
@@ -569,6 +784,18 @@ export class PiDog {
       this.vel.vy = (-ax * s + ay * c) / dt;
     }
     this.pos.x = res.x; this.pos.y = res.y;
+
+    // 지형: 발 아래 높이/기울기, 낭떠러지 판정
+    const support = this._sampleTerrain(dt);
+    const hC = W.groundHeight(this.pos.x, this.pos.y);
+    if (ph && hC < support - FALL_DROP) {
+      // 몸 중심이 모서리를 넘음 -> 진행 방향으로 고꾸라짐
+      const v = Math.hypot(this.velWorld.x, this.velWorld.y);
+      const ux = v > 0.05 ? this.velWorld.x / v : c, uy = v > 0.05 ? this.velWorld.y / v : s;
+      const w = clamp(1.5 + v * 2, 1.5, 5);
+      this._startFall(new THREE.Vector3(this.velWorld.x, this.velWorld.y, 0), { x: -uy * w, y: ux * w, z: 0 });
+      return;
+    }
 
     // 자세
     let er = this.euler.r, ep = this.euler.p, ey = this.euler.y;
@@ -585,11 +812,12 @@ export class PiDog {
     this.eulerCur.r += (er - this.eulerCur.r) * ke;
     this.eulerCur.p += (ep - this.eulerCur.p) * ke;
     this.eulerCur.y += (ey - this.eulerCur.y) * ke;
-    this.bodyH += (STAND_HEIGHT - this.bodyH) * (1 - Math.exp(-dt * 4));
+    const hTarget = this.onStair ? STAND_HEIGHT - 0.02 : STAND_HEIGHT;
+    this.bodyH += (hTarget - this.bodyH) * (1 - Math.exp(-dt * 4));
 
     // 보행 위상: 빠를수록 주기를 줄여 보폭이 다리 가동 범위를 넘지 않게 함 (1 m/s 이상에서 최대 35% 단축)
     const spd = Math.hypot(this.vel.vx, this.vel.vy);
-    const T = this.gaitPeriod * clamp(1.15 - 0.15 * spd, 0.65, 1);
+    const T = this.gaitPeriod * clamp(1.15 - 0.15 * spd, 0.65, 1) * (this.onStair ? 1.25 : 1);
     const nominalW = (i, px, py, yaw, out) => {
       const nb = nominalFoot(LEGS[i], out);
       const vxp = this.vel.vx - this.vel.wz * nb.y;
@@ -597,7 +825,7 @@ export class PiDog {
       nb.x += vxp * T * 0.25;
       nb.y += vyp * T * 0.25;
       const cy = Math.cos(yaw), sy = Math.sin(yaw);
-      return out.set(px + nb.x * cy - nb.y * sy, py + nb.x * sy + nb.y * cy, CFG.footRadius);
+      return out.set(px + nb.x * cy - nb.y * sy, py + nb.x * sy + nb.y * cy, 0);
     };
     const tmp = new THREE.Vector3();
     if (!g.active && moving) { g.active = true; g.phase = 0; }
@@ -612,12 +840,12 @@ export class PiDog {
         if (!moving) {
           const settled = LEGS.every((l, i) => {
             nominalW(i, this.pos.x, this.pos.y, this.yaw, tmp);
-            return tmp.distanceTo(g.anchor[i]) < 0.025;
+            return Math.hypot(tmp.x - g.anchor[i].x, tmp.y - g.anchor[i].y) < 0.025 + (this.onStair ? 0.13 : 0);
           });
           if (settled) {
             g.active = false;
             g.swing = [false, false, false, false];
-            g.anchor.forEach((a) => { a.z = CFG.footRadius; });
+            g.anchor.forEach((a) => { a.z = W.groundHeight(a.x, a.y) + CFG.footRadius; });
             break;
           }
         }
@@ -634,14 +862,21 @@ export class PiDog {
             const px = this.pos.x + (this.vel.vx * cp - this.vel.vy * sp) * tRem;
             const py = this.pos.y + (this.vel.vx * sp + this.vel.vy * cp) * tRem;
             nominalW(i, px, py, yawP, tmp);
+            this._foothold(tmp, yawP, hC);
+            const z0 = g.lift[i].z, z1 = tmp.z, dz = Math.abs(z1 - z0);
             const e = (1 - Math.cos(Math.PI * sw)) / 2;
+            // 올라갈 때는 먼저 높이를 올리고 앞으로 (단 모서리에 걸리지 않게)
+            const ez = z1 > z0 ? smooth(clamp(sw * 1.6, 0, 1)) : e;
             g.anchor[i].set(
               g.lift[i].x + (tmp.x - g.lift[i].x) * e,
               g.lift[i].y + (tmp.y - g.lift[i].y) * e,
-              CFG.footRadius + this.footRaise * Math.sin(Math.PI * sw));
+              z0 + (z1 - z0) * ez + (this.footRaise + 0.6 * dz) * Math.sin(Math.PI * sw));
             this.contact[i] = 0;
           } else {
-            if (g.swing[i]) { g.swing[i] = false; g.anchor[i].z = CFG.footRadius; }
+            if (g.swing[i]) {
+              g.swing[i] = false;
+              g.anchor[i].z = W.groundHeight(g.anchor[i].x, g.anchor[i].y) + CFG.footRadius;
+            }
             this.contact[i] = 1;
           }
         });
@@ -652,9 +887,9 @@ export class PiDog {
 
     // 몸체 자세 적용 후 IK
     const bob = g.active ? 0.006 * Math.cos(4 * Math.PI * g.phase) : 0;
-    this.pos.z = this.bodyH + bob;
-    this.roll = this.eulerCur.r;
-    this.pitch = this.eulerCur.p - 0.02 * this.vel.vx;
+    this.pos.z = this.groundRef + this.bodyH + bob;
+    this.roll = this.eulerCur.r + this.terrR;
+    this.pitch = this.eulerCur.p - 0.02 * this.vel.vx + this.terrP;
     const yawSave = this.yaw;
     this.yaw = yawSave + this.eulerCur.y;
     this._bodyMatrix();
@@ -724,11 +959,17 @@ export class PiDog {
 
   /** 위치 강제 설정 (시나리오 시작/리셋) */
   teleport(x, y, yaw) {
+    this._clearFall();
+    if (this.ctrl === 'fallen') { this.ctrl = 'joint'; this.mode = MODE.LIE_DOWN; }
     this.pos.x = x; this.pos.y = y; this.yaw = yaw;
+    this._sampleTerrain(0);
+    if (this.phys) this.phys.placeRobot(x, y, this.world.groundHeight(x, y));
     if (this.gait) {
       this.ctrl = 'joint';
       this.gait = null;
       this._enterLoco(this.mode);
+    } else if (this.ctrl === 'joint') {
+      this._applyJointPose(this.q, [1, 1, 1, 1]);
     }
     this._syncVisual();
   }
@@ -736,6 +977,8 @@ export class PiDog {
   get standing() {
     return this.ctrl === 'loco' && !this.anim;
   }
+
+  get fallen() { return this.ctrl === 'fallen'; }
 
   /** 브리지로 보내는 상태 (SportModeState_ / LowState_ 필드 이름과 대응) */
   getState() {
@@ -746,7 +989,7 @@ export class PiDog {
       gait_type: this.gaitType,
       foot_raise_height: this.gaitType ? this.footRaise : 0,
       position: [this.pos.x, this.pos.y, this.pos.z],
-      body_height: this.pos.z,
+      body_height: this.pos.z - this.groundRef,
       velocity: [this.velWorld.x, this.velWorld.y, this.velWorld.z],
       yaw_speed: this.gyro.z,
       quaternion: [qt.w, qt.x, qt.y, qt.z],

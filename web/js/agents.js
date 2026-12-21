@@ -81,9 +81,10 @@ export class Person {
     this.parts = this.model ? null : makeHuman(this.style);
     this.obj = this.model ? this.model.root : this.parts.g;
     this.anim = null;
-    this.obj.position.set(x, y, 0);
+    this.obj.position.set(x, y, world.groundHeight(x, y));
     this.yaw = Math.random() * Math.PI * 2;
     scene.add(this.obj);
+    if (world.physics) world.physics.addAgent(this); // 키네마틱 캡슐: 로봇이 밀고 지나가지 못함
     this.scene = scene;
     this.zones = opts.zones || ['site'];
     this.speed = opts.speed || 1.1;
@@ -171,6 +172,8 @@ export class Person {
       const ty = Math.atan2(robot.pos.y - p.y, robot.pos.x - p.x);
       this.yaw += Math.atan2(Math.sin(ty - this.yaw), Math.cos(ty - this.yaw)) * Math.min(1, dt * 3);
     }
+    p.z = this.world.groundHeight(p.x, p.y); // 계단/데크 위에서는 그 높이에 섬
+    if (this.world.physics) this.world.physics.moveAgent(this);
     this._animate(dt, moving);
   }
 
@@ -258,7 +261,10 @@ export class Person {
     }
   }
 
-  dispose() { this.scene.remove(this.obj); }
+  dispose() {
+    this.scene.remove(this.obj);
+    if (this.world.physics) this.world.physics.removeAgent(this);
+  }
 }
 
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
@@ -318,6 +324,7 @@ export class Anomaly {
       this.obj.add(this.light);
       this.size = [0.9, 0.9, 1.8];
       this.obstacle = { cx: x, cy: y, hx: 0.4, hy: 0.4, rot: 0, z0: 0, z1: 0.6, occlude: false, collide: true, kind: 'fire' };
+      if (world.physics) world.physics.addStatic(this.obstacle);
     } else if (kind === 'spill') {
       this.label = 'spill · 누유';
       const spillMat = new THREE.MeshStandardMaterial({ color: 0x1a2430, roughness: 0.05, metalness: 0.8 });
@@ -343,15 +350,27 @@ export class Anomaly {
       this.label = 'box · 낙하물';
       const mat = new THREE.MeshStandardMaterial({ color: 0xb88a55, roughness: 0.9 });
       applyTexture(mat, 'cardboard');
+      const phys = world.physics;
+      const c = Math.cos(rot), sn = Math.sin(rot);
       for (let i = 0; i < 3; i++) {
         const b = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.5), mat);
-        b.position.set((Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 0.8, 0.25);
-        b.rotation.set(Math.random() * 0.4, Math.random() * 0.4, Math.random() * Math.PI);
+        const ox = (Math.random() - 0.5) * 1.2, oy = (Math.random() - 0.5) * 0.8;
         b.castShadow = true;
-        this.obj.add(b);
+        if (phys) {
+          // 동적 강체: 선반 높이에서 떨어져 바닥에 흩어짐 (로봇이 밀면 밀려남)
+          b.position.set(x + ox * c - oy * sn, y + ox * sn + oy * c, 1.2 + i * 0.6);
+          b.rotation.set(Math.random() * 0.6, Math.random() * 0.6, Math.random() * Math.PI);
+          scene.add(b);
+          phys.addDynamic(b, { shape: 'box', half: [0.35, 0.275, 0.25], mass: 6, owner: this });
+        } else {
+          b.position.set(ox, oy, 0.25);
+          b.rotation.set(Math.random() * 0.4, Math.random() * 0.4, Math.random() * Math.PI);
+          this.obj.add(b);
+        }
       }
       this.size = [1.6, 1.2, 0.6];
-      this.obstacle = { cx: x, cy: y, hx: 0.8, hy: 0.6, rot, z0: 0, z1: 0.6, occlude: false, collide: true, kind: 'box' };
+      // 내비 전용 (물리 충돌은 상자 강체가 담당)
+      this.obstacle = { cx: x, cy: y, hx: 0.8, hy: 0.6, rot, z0: 0, z1: 0.6, occlude: false, collide: true, phys: false, kind: 'box' };
     }
     scene.add(this.obj);
     if (this.obstacle) world.obstacles.push(this.obstacle);
@@ -376,6 +395,8 @@ export class Anomaly {
 
   dispose() {
     this.scene.remove(this.obj);
+    const phys = this.world.physics;
+    if (phys) { phys.removeOwner(this); if (this.obstacle) phys.removeStatic(this.obstacle); }
     if (this.obstacle) {
       const i = this.world.obstacles.indexOf(this.obstacle);
       if (i >= 0) this.world.obstacles.splice(i, 1);
