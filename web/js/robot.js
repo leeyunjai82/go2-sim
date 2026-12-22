@@ -9,6 +9,7 @@ const SIDE = { FR: -1, FL: 1, RR: -1, RL: 1 };
 const IS_FRONT = { FR: true, FL: true, RR: false, RL: false };
 const PAIR_PHASE = { FR: 0, RL: 0, FL: 0.5, RR: 0.5 }; // trot 대각 쌍
 const G = 9.81;
+const MODE_NAME = Object.fromEntries(Object.entries(MODE).map(([k, v]) => [v, k]));
 const MASS = 15.2; // go2.xml 링크 질량 합 (6.921 + 4*(0.678+1.152+0.241))
 const FOOT_DX = 2 * 0.1934, FOOT_DY = 2 * (0.0465 + 0.0955); // 앞뒤/좌우 발 간격 [m]
 const STEP_REACH = 0.35;   // 몸 중심 지면 대비 발을 디딜 수 있는 높이 차 [m] (시뮬 값)
@@ -182,9 +183,43 @@ export class PiDog {
     this.footBodyPrev = LEGS.map(() => new THREE.Vector3());
     this.footSpeed = LEGS.map(() => new THREE.Vector3());
 
+    // 다른 모듈이 읽는 로봇별 값 (humanoid.js 와 같은 이름)
+    this.id = 'pidog';
+    this.mass = MASS;
+    this.kcc = { r: 0.36, hh: 0.11, clear: 0.15 }; // 이동 충돌체: 몸통 높이에 뜬 원기둥 (반경, 절반 높이, 지면 간격)
+    this.vmax = Infinity;
+    this.teleSpeed = { vx: 1.2, vxBack: 0.6, vy: 0.5, wz: 1.2, boost: 1.6 }; // Shift: 전진 1.9 m/s
+    this.standDelay = 1500;
+    this.viewH = 0.35;
+    this.canClimb = true;
+    this.client = 'SportClient';
+    this.moveLabel = 'Move';
+    this.recoverName = 'RecoveryStand';
+    this.dockLabel = 'StandDown';
+    this.buttons = ['StandUp', 'StandDown', 'BalanceStand', 'RecoveryStand', 'StopMove', 'Damp', 'Sit', 'RiseSit', 'Hello', 'Stretch', 'Dance1']
+      .map((n) => ({ label: n, api_id: SPORT_ID[n], param: {}, danger: n === 'Damp' }));
+    this.speedModes = [[-1, 'Speed -1'], [0, 'Speed 0'], [1, 'Speed 1']];
+
     this.listeners = new Set();
     this._applyJointPose(this.q, [1, 1, 1, 1]);
   }
+
+  /** 공통 이름 -> SDK 요청 {api_id, param} */
+  toCmd(name, param = {}) { return { api_id: SPORT_ID[name], param }; }
+  act(name, param = {}, source = 'auto') { return this.sport(SPORT_ID[name], param, source); }
+
+  /** 시나리오 시작 자세: 엎드림 */
+  reset() {
+    this.sport(SPORT_ID.StandDown, {}, 'auto');
+    this.anim = null;
+    this.q = LIE_Q.slice();
+    this.mode = MODE.LIE_DOWN;
+    this.ctrl = 'joint'; this.gait = null;
+  }
+
+  /** 상태 칸 표시 */
+  statusRows() { return [['mode', `${this.mode} ${MODE_NAME[this.mode] || ''}`], ['gait_type', this.gaitType], ['SpeedLevel', this.speedLevel]]; }
+  speedCmd(v) { return { api_id: SPORT_ID.SpeedLevel, param: { data: v } }; }
 
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   _emit(ev) { for (const fn of this.listeners) fn(ev); }
@@ -195,7 +230,7 @@ export class PiDog {
     return p && p.robot ? p : null;
   }
 
-  async load(url) {
+  async load(url = 'assets/pidog.glb') {
     const gltf = await new GLTFLoader().loadAsync(url);
     const geo = {};
     gltf.scene.traverse((o) => { if (o.isMesh) geo[o.name] = o.geometry; });
@@ -1231,6 +1266,7 @@ export class PiDog {
   getState() {
     const qt = this.root.quaternion;
     return {
+      robot: this.id,
       mode: this.mode,
       progress: this.progress,
       gait_type: this.gaitType,

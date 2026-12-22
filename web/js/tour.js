@@ -62,10 +62,10 @@ class TourHud {
 
 /** 로봇 뒤쪽 낮은 위치에서 로봇과 명소를 함께 담는 카메라 */
 function photoCamera(robot, st, h) {
-  const p = robot.pos, dx = st.at[0] - p.x, dy = st.at[1] - p.y, D = Math.hypot(dx, dy), ux = dx / D, uy = dy / D, back = 2.3, side = 0.75, z = 0.5;
+  const p = robot.pos, dx = st.at[0] - p.x, dy = st.at[1] - p.y, D = Math.hypot(dx, dy), ux = dx / D, uy = dy / D, tall = robot.viewH > 0.5, back = tall ? 3.4 : 2.3, side = tall ? 1.1 : 0.75, z = tall ? 1.0 : 0.5;
   const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.05, 400);
   const x = p.x - ux * back + uy * side, y = p.y - uy * back - ux * side;
-  const top = (Math.atan2(h - z, D + back) * 180) / Math.PI + 5, bottom = -13;
+  const top = (Math.atan2(h - z, D + back) * 180) / Math.PI + 5, bottom = tall ? -20 : -13;
   cam.fov = Math.min(82, Math.max(44, top - bottom));
   cam.updateProjectionMatrix();
   const mid = (((top + bottom) / 2) * Math.PI) / 180;

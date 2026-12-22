@@ -1,6 +1,5 @@
 // 로봇 내장 자율 행동 (대기/순찰/이동/추적/이상확인/복귀/수동/SDK).
-// 모든 동작은 robot.sport(API_ID, param) 로만 로봇을 움직인다 = SportClient 를 쓰는 클라이언트와 같은 경로.
-import { SPORT_ID } from './robot.js';
+// 모든 동작은 robot.act(이름, param) -> robot.sport(API_ID, param) 로만 로봇을 움직인다 = SportClient/LocoClient 를 쓰는 클라이언트와 같은 경로.
 import { PathFollower } from './nav.js';
 import { MODE, SIM } from './config.js';
 
@@ -31,15 +30,15 @@ export class Autonomy {
     this.resumeAfterCharge = null;
   }
 
-  call(name, param = {}) { return this.robot.sport(SPORT_ID[name], param, 'auto'); }
-  move(vx, vy, wz) { this.robot.sport(SPORT_ID.Move, { x: vx, y: vy, z: wz }, 'auto'); }
+  call(name, param = {}) { return this.robot.act(name, param, 'auto'); }
+  move(vx, vy, wz) { this.robot.act('Move', { x: vx, y: vy, z: wz }, 'auto'); }
 
   /** 서 있지 않으면 일으켜 세운다. 서 있으면 true */
   ensureStanding() {
     const r = this.robot;
     if (r.standing) return true;
     // 넘어진 상태: 복구는 로봇 자체(AutoRecovery) 또는 사용자의 RecoveryStand 로만
-    if (r.fallen) { this.status = r.autoRecovery ? '넘어짐 — 자동 복구 대기' : '넘어짐 — RecoveryStand 필요 (자동 복구 꺼짐)'; return false; }
+    if (r.fallen) { this.status = r.fall && r.fall.hold ? `관절 힘 풀림 — ${r.recoverName} 필요` : r.autoRecovery ? '넘어짐 — 자동 복구 대기' : `넘어짐 — ${r.recoverName} 필요 (자동 복구 꺼짐)`; return false; }
     if (!r.anim && r.ctrl !== 'lowlevel') {
       if (r.mode === MODE.JOINT_LOCK) this.call('BalanceStand');
       else this.call('RecoveryStand');
@@ -49,6 +48,7 @@ export class Autonomy {
 
   setMode(mode, opts = {}) {
     const r = this.robot;
+    this.held = false; // 수동 모드에서 사용자가 버튼으로 누른 자세(앉기, Damp 등)를 유지할지
     if (mode !== 'dock') r.charging = false;
     if (mode === 'track' || mode === 'inspect') {
       if (this.mode !== 'track' && this.mode !== 'inspect') this.prev = { mode: this.mode, wp: this.wp, route: this.route };
@@ -66,7 +66,7 @@ export class Autonomy {
     this.mode = mode;
     this.follow.clear();
     this.scan = null;
-    this.follow.vmax = mode === 'track' ? 2.6 : mode === 'patrol' ? this.app.scenario.speed || 1.5 : 1.5;
+    this.follow.vmax = mode === 'track' ? (r.vmax < 2 ? 2.0 : 2.6) : Math.min(r.vmax, mode === 'patrol' ? this.app.scenario.speed || 1.5 : 1.5);
     if (r.standing) { this.call('StopMove'); }
     if (mode === 'patrol') {
       this.route = opts.route || this.route;
@@ -110,6 +110,7 @@ export class Autonomy {
     this.t += dt;
     if (this.mode === 'sdk') { this.status = 'SDK 클라이언트 명령 대기/수행'; return; }
     if (this.mode === 'manual') {
+      if (this.held && !r.standing && !r.fallen) { this.status = '누른 자세 유지 중 — 방향키를 누르면 일어섭니다'; return; }
       if (!this.ensureStanding()) return;
       const m = this.manual;
       if (m.vx || m.vy || m.wz) this.move(m.vx, m.vy, m.wz);
@@ -191,9 +192,9 @@ export class Autonomy {
     const S = this.cs, r = this.robot, legs = this.world.course;
     const leg = legs[S.leg];
     S.t += dt;
-    const finish = (ok) => {
+    const finish = (ok, skip = false) => {
       S.results.push({ name: leg.name, ok, t: S.legT });
-      this.app.log(ok ? 'info' : 'warn', `코스 ${S.leg + 1}/${legs.length} ${leg.name}: ${ok ? `통과 ${S.legT.toFixed(0)} s` : '실패, 다음 구간으로'}`);
+      this.app.log(ok || skip ? 'info' : 'warn', `코스 ${S.leg + 1}/${legs.length} ${leg.name}: ${ok ? `통과 ${S.legT.toFixed(0)} s` : skip ? '건너뜀 (이 로봇은 오를 수 없음)' : '실패, 다음 구간으로'}`);
       S.tries = 0; S.legT = 0; S.blockT = 0;
       const last = S.leg === legs.length - 1;
       if (S.only || (last && !S.loop)) {
@@ -211,6 +212,7 @@ export class Autonomy {
       this.follow.clear();
     };
     if (S.tries >= 3) return finish(false);
+    if (leg.climb && !r.canClimb) return finish(false, true);
     const a0 = leg.wps[0];
     this.status = `${S.leg + 1}/${legs.length} ${leg.name}${S.wp < 0 ? ' 시작점으로 이동' : r.ctrl === 'climb' ? ' 등반 중' : ' 통과 중'}`;
     if (S.wp < 0) {

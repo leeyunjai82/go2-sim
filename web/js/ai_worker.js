@@ -1,6 +1,6 @@
 // 실제 사물 인식 (easydetect, ONNX Runtime Web). 화면이 끊기지 않게 별도 Worker 에서 돈다.
 // 영상은 브라우저 밖으로 나가지 않는다. 실행 파일과 모델만 처음 한 번 내려받아 캐시에 둔다.
-// 전/후처리는 easydetect(Apache-2.0) 와 같다: 640×640 단순 축소, RGB 0~1, 겹침(IoU 0.7) 제거.
+// 전/후처리는 easydetect(Apache-2.0) 와 같다: 정사각형으로 단순 축소, RGB 0~1, 겹침(IoU 0.7) 제거.
 const CACHE = 'pidog-ai-v1';
 const IOU = 0.7;
 let ort, session, bytes, ep, S = 640;
@@ -34,7 +34,8 @@ async function open(want) {
   await infer(new Float32Array(3 * S * S), 1, 1, 1); // 첫 실행은 준비 때문에 느리므로 미리 한 번
 }
 
-async function init({ runtime, model, cpu }) {
+async function init({ runtime, model, size, cpu }) {
+  S = cv.width = cv.height = size;
   let gpu = false;
   if (!cpu && navigator.gpu) { try { const a = await navigator.gpu.requestAdapter(); gpu = !!a && !(a.info?.isFallbackAdapter ?? a.isFallbackAdapter); } catch { /* GPU 없음 */ } }
   const load = async (name) => {

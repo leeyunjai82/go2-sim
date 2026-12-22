@@ -280,6 +280,7 @@ export function buildCourse(W) {
     navOnly(W, wall - 0.05, L.x, wy0, wy1);
     board(W, '8 사다리', L.x + 0.6, B1 + 0.45, -Math.PI / 2);
     leg('사다리', { x: L.x + 1.3, y: YB }, { x: wall - 1.3, y: YB }, { x: tx0 - 3.6, y: YB });
+    W.course[W.course.length - 1].climb = true;
   }
 }
 
@@ -292,8 +293,9 @@ export function updateCourse(W, dt, robot) {
   const on = !robot.fallen && p.x > t.x0 && p.x < t.x1 && p.y > t.y0 && p.y < t.y1;
   const d = on ? p.x - t.cx : 0;
   const I = (20 * (2 * t.half) ** 2) / 12;                // 판 20 kg
-  const tq = -15.2 * G * d + (on ? 0 : 14) - 45 * t.w;    // 비어 있으면 진입 방향으로 되돌아감
-  t.w += (tq / (I + 15.2 * d * d)) * dt;
+  const m = robot.mass;
+  const tq = -m * G * d + (on ? 0 : 14) - 45 * t.w;    // 비어 있으면 진입 방향으로 되돌아감
+  t.w += (tq / (I + m * d * d)) * dt;
   t.ang += t.w * dt;
   if (t.ang > t.max) { t.ang = t.max; t.w = 0; }
   if (t.ang < -t.max) { t.ang = -t.max; t.w = 0; }

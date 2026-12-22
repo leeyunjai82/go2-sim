@@ -38,7 +38,7 @@
       <h3>조작</h3>
       <p data-i18n="help.keys"><b>↑/↓ 또는 W/S</b> 전·후진 · <b>←/→ 또는 A/D</b> 회전 · <b>Q/E</b> 게걸음 · <b>Shift</b> 빠르게 · <b>Space</b> 정지</p>
       <p data-i18n="help.move">방향키 입력은 <code>SportClient.Move(vx, vy, vyaw)</code> 와 같은 요청(api_id 1008, parameter <code>{"x","y","z"}</code>)으로 20 Hz 전송, 떼면 StopMove(1003).
-        'DDS 경유' 로 <code>bridge/pidog_teleop_relay.py</code> 에 연결하면 실제 DDS 를 거쳐 시뮬 또는 실기(<code>--target real</code>)를 움직입니다.</p>
+        'DDS 경유' 로 <code>bridge/pidog_teleop_relay.py</code> 에 연결하면 실제 DDS 를 거쳐 시뮬 또는 실기(<code>--target real</code>)를 움직입니다. pion, pitron 은 <code>LocoClient.SetVelocity</code>(7105)와 <code>SetFsmId</code>(7101)로 보냅니다.</p>
       <p data-i18n="help.goto">미니맵 클릭 또는 3D 바닥 더블클릭: 해당 지점으로 이동 (A* 경로)</p>
       <h3>SDK 연결</h3>
       <p data-i18n="help.sdk"><code>python bridge/pidog_sim_bridge.py</code> 실행 후 오른쪽 패널에서 연결. 클라이언트는
@@ -57,6 +57,9 @@
         <button id="btnStart" class="primary">시작 / 리셋</button>
       </div>
       <p id="scDesc" class="dim"></p>
+      <label class="chk">로봇
+        <select id="robot" title="바꾸면 화면을 새로 불러옵니다"></select>
+      </label>
       <label class="chk"><input type="checkbox" id="night"> 야간</label>
       <label class="chk">화질
         <select id="quality" title="바꾸면 화면을 새로 불러옵니다">
@@ -87,27 +90,20 @@
         <option value="both">시뮬 정답 + easydetect (점선)</option>
         <option value="ai">easydetect 실제 인식만 (점선)</option>
       </select>
+      <label class="chk">모델
+        <select id="detectModel">
+          <option value="coco">COCO 80종 (사람, 자동차, 벤치 등)</option>
+          <option value="sim">시뮬 학습 13종 (명소, 화재, 누유 등)</option>
+        </select>
+      </label>
       <div id="aiStatus" class="status-line"></div>
-      <div class="dim">easydetect 는 카메라 영상만 보고 80종(COCO)을 찾습니다. 자동 대응은 시뮬 정답으로 동작합니다.</div>
+      <div class="dim">easydetect 는 카메라 영상만 보고 찾습니다. 자동 대응은 시뮬 정답으로 동작합니다.</div>
     </section>
 
     <section>
-      <h2>Sport API <small>(SportClient 와 동일 ID)</small></h2>
+      <h2><span id="apiTitle">Sport API</span> <small id="apiClient"></small></h2>
       <div class="grid3" id="sportBtns">
-        <button data-api="StandUp">StandUp</button>
-        <button data-api="StandDown">StandDown</button>
-        <button data-api="BalanceStand">BalanceStand</button>
-        <button data-api="RecoveryStand">RecoveryStand</button>
-        <button data-api="StopMove">StopMove</button>
-        <button data-api="Damp" class="danger">Damp</button>
-        <button data-api="Sit">Sit</button>
-        <button data-api="RiseSit">RiseSit</button>
-        <button data-api="Hello">Hello</button>
-        <button data-api="Stretch">Stretch</button>
-        <button data-api="Dance1">Dance1</button>
-        <select id="speedLevel" title="SpeedLevel">
-          <option value="-1">Speed -1</option><option value="0" selected>Speed 0</option><option value="1">Speed 1</option>
-        </select>
+        <select id="speedLevel" title="속도 단계"></select>
       </div>
     </section>
 
@@ -122,12 +118,12 @@
         <select id="courseSel" title="지형 코스 구간"></select>
         <button id="btnCourse">지형 코스</button>
       </div>
-      <label class="chk"><input type="checkbox" id="autoRecovery" checked> 넘어지면 자동 복구 (AutoRecoverySet)</label>
+      <label class="chk"><input type="checkbox" id="autoRecovery" checked> <span id="autoRecoveryText">넘어지면 자동 복구 (AutoRecoverySet)</span></label>
       <div id="physStatus" class="status-line"></div>
     </section>
 
     <section id="teleop">
-      <h2>방향키 조종 <small>(SportClient.Move 와 같은 요청)</small></h2>
+      <h2>방향키 조종 <small id="teleClient"></small></h2>
       <div class="teleop">
         <div class="dpad" id="dpad">
           <button data-dir="left" title="좌회전 (← / A)">↶</button>
@@ -154,7 +150,7 @@
     </section>
 
     <section>
-      <h2>상태 <small>(rt/sportmodestate)</small></h2>
+      <h2>상태 <small id="stateTopic">(rt/sportmodestate)</small></h2>
       <div class="kv" id="state"></div>
       <div class="soc"><div id="socBar"></div><span id="socTxt"></span></div>
     </section>

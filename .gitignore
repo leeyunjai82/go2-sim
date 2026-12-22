@@ -6,3 +6,4 @@ frames/
 detections/
 *.onnx
 *_openvino_model/
+!web/assets/models/*.onnx

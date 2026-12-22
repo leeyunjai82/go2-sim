@@ -61,6 +61,11 @@ export class BridgeClient {
     const app = this.app;
     switch (m.type) {
       case 'hello':
+        if ((m.robot || 'pidog') !== app.robot.id) {
+          app.log('alert', `브리지의 로봇(${m.robot || 'pidog'})과 화면의 로봇(${app.robot.id})이 달라 연결을 끊었습니다. --robot ${app.robot.id} 로 다시 실행하세요`);
+          this.disconnect();
+          break;
+        }
         app.log('info', `브리지 연결됨 (${m.bridge} v${m.version}) — DDS 클라이언트 명령을 받습니다`);
         break;
       case 'sport': {
@@ -80,6 +85,9 @@ export class BridgeClient {
         break;
       case 'lowcmd':
         app.robot.applyLowCmd(m.q, m.kp);
+        break;
+      case 'arm_sdk':
+        if (app.robot.applyArmSdk) app.robot.applyArmSdk(m.q, m.weight);
         break;
       default:
         break;

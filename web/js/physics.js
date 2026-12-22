@@ -8,10 +8,9 @@ import RAPIER from 'rapier';
 import * as THREE from 'three';
 import { CFG } from './config.js';
 
-// 로봇 KCC 충돌체: 몸통 높이에 뜬 수직 원기둥. 다리는 충돌체 없이 발 디딤(지형 해석식)으로 계단/경사를 오르고,
+// 로봇 KCC 충돌체: 몸통 높이에 뜬 수직 원기둥 (크기는 로봇의 kcc 값). 다리는 충돌체 없이 발 디딤(지형 해석식)으로 계단/경사를 오르고,
 // 원기둥은 벽·난간·사람·콘·상자 같은 몸통 높이 장애물과의 충돌만 담당
-const KCC_R = 0.36, KCC_HH = 0.11;
-const KCC_CLEAR = 0.15;     // 발 아래 지면 ~ 원기둥 아래면 [m]. 콘/상자 같은 낮은 물체도 밀도록 낮게
+// kcc.clear: 발 아래 지면 ~ 원기둥 아래면 [m]. 콘/상자 같은 낮은 물체도 밀도록 낮게.
 // 계단/블록 근처에서는 world.careZones 의 clear 로 더 띄움 (원기둥 앞쪽 끝이 계단 2단(0.30 m) 위를 지나도록)
 export const FALL_DROP = CFG.fallDrop;
 const Y2Z = { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 }; // Rapier 원기둥/캡슐/원뿔 축(y) -> z
@@ -135,14 +134,15 @@ export class Physics {
   }
 
   // ------------------------------------------------------------ 로봇: 보행 (KCC)
-  initRobot(x, y, groundZ) {
+  initRobot(x, y, groundZ, kcc) {
+    this.kcc = kcc;
     const body = this.w.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased()
-      .setTranslation(x, y, groundZ + KCC_CLEAR + KCC_HH));
-    const col = this.w.createCollider(RAPIER.ColliderDesc.cylinder(KCC_HH, KCC_R).setRotation(Y2Z).setFriction(0.5), body);
-    const kcc = this.w.createCharacterController(0.01);
-    kcc.setUp({ x: 0, y: 0, z: 1 });
-    kcc.setSlideEnabled(true);
-    this.robot = { body, col, kcc, fallen: null };
+      .setTranslation(x, y, groundZ + kcc.clear + kcc.hh));
+    const col = this.w.createCollider(RAPIER.ColliderDesc.cylinder(kcc.hh, kcc.r).setRotation(Y2Z).setFriction(0.5), body);
+    const ctl = this.w.createCharacterController(0.01);
+    ctl.setUp({ x: 0, y: 0, z: 1 });
+    ctl.setSlideEnabled(true);
+    this.robot = { body, col, kcc: ctl, fallen: null };
   }
 
   /** 위치 강제 이동 (텔레포트/복구) */
@@ -150,7 +150,7 @@ export class Physics {
     const r = this.robot;
     if (!r) return;
     r.body.setEnabled(true);
-    const p = { x, y, z: groundZ + KCC_CLEAR + KCC_HH };
+    const p = { x, y, z: groundZ + this.kcc.clear + this.kcc.hh };
     r.body.setTranslation(p, true);
     r.body.setNextKinematicTranslation(p);
     this.w.propagateModifiedBodyPositionsToColliders();
@@ -181,12 +181,12 @@ export class Physics {
       const bv = b.linvel();
       const dv = Math.max(0, vn * 1.15 - (bv.x * nx + bv.y * ny));
       const J = b.mass() * dv;
-      const hz = t.z - KCC_HH + 0.03;
+      const hz = t.z - this.kcc.hh + 0.03;
       b.applyImpulseAtPoint({ x: nx * J, y: ny * J, z: 0 }, { x: p.x - nx * 0.1, y: p.y - ny * 0.1, z: Math.min(hz, p.z + 0.2) }, true);
     }
     const zone = this.world.careAt(x, y, 0.7);
-    const clear = zone ? zone.clear : KCC_CLEAR;
-    r.body.setNextKinematicTranslation({ x, y, z: groundZ(x, y) + clear + KCC_HH });
+    const clear = zone ? zone.clear : this.kcc.clear;
+    r.body.setNextKinematicTranslation({ x, y, z: groundZ(x, y) + clear + this.kcc.hh });
     const want = Math.hypot(dx, dy), got = Math.hypot(m.x, m.y);
     return { x, y, blocked: want > 1e-4 && got < want * 0.6 };
   }
@@ -196,10 +196,10 @@ export class Physics {
 
   /** (x, y) 에서 가장 가까운, 정적 충돌체와 겹치지 않는 자리 (같은 높이의 지면만) */
   findFree(x, y, groundZ) {
-    const shape = new RAPIER.Cylinder(KCC_HH, KCC_R + 0.02), g0 = groundZ(x, y);
+    const shape = new RAPIER.Cylinder(this.kcc.hh, this.kcc.r + 0.02), g0 = groundZ(x, y);
     const hit = (px, py) => {
       let h = false;
-      this.w.intersectionsWithShape({ x: px, y: py, z: g0 + KCC_CLEAR + KCC_HH }, Y2Z, shape, () => { h = true; return false; }, RAPIER.QueryFilterFlags.ONLY_FIXED);
+      this.w.intersectionsWithShape({ x: px, y: py, z: g0 + this.kcc.clear + this.kcc.hh }, Y2Z, shape, () => { h = true; return false; }, RAPIER.QueryFilterFlags.ONLY_FIXED);
       return h;
     };
     for (let r = 0; r <= 1.5; r += 0.1) {
@@ -213,8 +213,8 @@ export class Physics {
   }
 
   // ------------------------------------------------------------ 로봇: 넘어짐 (동적 강체)
-  /** pos, quat(THREE.Quaternion), 선속도/각속도(월드) 로 쓰러지는 몸체 생성 */
-  startFall(pos, quat, linvel, angvel) {
+  /** pos, quat(THREE.Quaternion), 선속도/각속도(월드) 로 쓰러지는 몸체 생성. shape {mass, boxes:[{h: 절반 크기, c: 중심}]}, 없으면 4족 */
+  startFall(pos, quat, linvel, angvel, shape = null) {
     const r = this.robot;
     if (r.fallen) return;
     r.body.setEnabled(false); // KCC 원기둥은 잠시 끔
@@ -222,6 +222,12 @@ export class Physics {
       .setTranslation(pos.x, pos.y, pos.z).setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
       .setLinvel(linvel.x, linvel.y, linvel.z).setAngvel(angvel)
       .setLinearDamping(0.05).setAngularDamping(0.6).setCcdEnabled(true));
+    if (shape) {
+      const vol = shape.boxes.reduce((a, b) => a + 8 * b.h[0] * b.h[1] * b.h[2], 0);
+      for (const b of shape.boxes) this.w.createCollider(RAPIER.ColliderDesc.cuboid(...b.h).setTranslation(...b.c).setDensity(shape.mass / vol).setFriction(0.9).setRestitution(0.03), body);
+      r.fallen = body;
+      return;
+    }
     // 몸통 + 접힌 다리(아래쪽) 2개 상자, 합계 약 15 kg
     const trunk = RAPIER.ColliderDesc.cuboid(0.33, 0.14, 0.08).setDensity(300).setFriction(0.9).setRestitution(0.05);
     const legs = RAPIER.ColliderDesc.cuboid(0.28, 0.17, 0.06).setTranslation(0, 0, -0.13).setDensity(300).setFriction(0.9).setRestitution(0.05);

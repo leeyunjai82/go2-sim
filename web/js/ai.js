@@ -1,14 +1,23 @@
-// 실제 사물 인식 제어: 전방 카메라 영상을 Worker(ai_worker.js)의 easydetect ed-n 모델에 보내고 결과를 PiP 에 그린다.
+// 실제 사물 인식 제어: 전방 카메라 영상을 Worker(ai_worker.js)의 easydetect 모델에 보내고 결과를 PiP 에 그린다.
 // 시뮬 정답 탐지(perception.js)와 따로 돌며, 로봇의 자동 대응에는 쓰지 않는다.
 import { CFG } from './config.js';
+import { tr } from './i18n.js';
 
 const RUNTIME = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/';
-const MODEL = 'https://huggingface.co/leeyunjai/easydetect/resolve/fe310a48802d1076b477cd482c7cd7534136c453/ed-n/ed-n.onnx';
+const COCO_URL = 'https://huggingface.co/leeyunjai/easydetect/resolve/fe310a48802d1076b477cd482c7cd7534136c453/ed-n/ed-n.onnx';
 const MAX_HZ = 8;      // 이보다 자주 돌리지 않음 (카메라 영상을 따로 그리는 부담)
 const KEEP_MS = 2500;  // 이보다 오래된 결과는 지움
 const COLOR = '#c8ff2e';
-const KEY = 'pidog.detect';
-export const COCO = 'person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush'.split(',');
+const KEY = 'pidog.detect', KEY_MODEL = 'pidog.detectModel';
+const COCO = 'person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush'.split(',');
+// sim: 시뮬레이터 화면으로 추가 학습한 모델 (tools/make_dataset.js, tools/train_sim_model.py). 이름 순서 = 학습 클래스 순서
+export const MODELS = {
+  coco: { url: COCO_URL, size: 640, names: COCO, title: 'ed-n' },
+  sim: {
+    url: new URL('../assets/models/pidog-sim-ed-n-320.onnx', import.meta.url).href, size: 320, title: 'ed-n 시뮬 학습',
+    names: ['사람', '차량', '화재', '누유', '낙하물', '광화문', '첨성대', '이쓰쿠시마 도리이', '타지마할', '피라미드', '피사의 사탑', '에펠탑', '빅벤'],
+  },
+};
 
 export class AiDetector {
   /** mode: sim(시뮬 정답만) | both(둘 다) | ai(easydetect 만) */
@@ -23,6 +32,9 @@ export class AiDetector {
     this.id = 0;
     let m = new URLSearchParams(location.search).get('detect');
     try { m ||= localStorage.getItem(KEY); } catch { /* 저장소 차단 환경 */ }
+    let k = new URLSearchParams(location.search).get('model');
+    try { k ||= localStorage.getItem(KEY_MODEL); } catch { /* 저장소 차단 환경 */ }
+    this.modelId = MODELS[k] ? k : 'coco';
     this.mode = ['both', 'ai'].includes(m) ? m : 'sim';
     this.setMode(this.mode, false);
   }
@@ -36,13 +48,21 @@ export class AiDetector {
     if (this.showAi) { if (!this.worker) this._start(); } else this._stop();
   }
 
+  setModel(id) {
+    this.modelId = id;
+    try { localStorage.setItem(KEY_MODEL, id); } catch { /* 저장소 차단 환경 */ }
+    if (this.showAi) { this._stop(); this._start(); }
+  }
+
   _start() {
+    this.model = MODELS[this.modelId];
+    this.ms = 0;
     this.state = 'load';
     this.onStatus('easydetect 준비 중...');
     const w = this.worker = new Worker(new URL('./ai_worker.js', import.meta.url), { type: 'module' });
     w.onmessage = ({ data }) => { if (w === this.worker) this._message(data); };
     w.onerror = (e) => { if (w === this.worker) this._message({ type: 'error', text: e.message || 'Worker' }); };
-    w.postMessage({ type: 'init', runtime: RUNTIME, model: MODEL, cpu: new URLSearchParams(location.search).get('ai') === 'cpu' });
+    w.postMessage({ type: 'init', runtime: RUNTIME, model: this.model.url, size: this.model.size, cpu: new URLSearchParams(location.search).get('ai') === 'cpu' });
   }
 
   _stop() {
@@ -55,7 +75,7 @@ export class AiDetector {
   _message(m) {
     if (m.type === 'progress') this.onStatus(`easydetect 모델 내려받는 중 ${m.pct}%`);
     else if (m.type === 'loading') this.onStatus('easydetect 준비 중...');
-    else if (m.type === 'ready') { this.state = 'ready'; this.ep = m.ep === 'webgpu' ? 'WebGPU' : 'CPU'; this.onStatus(`easydetect ed-n · ${this.ep}`); }
+    else if (m.type === 'ready') { this.state = 'ready'; this.ep = m.ep === 'webgpu' ? 'WebGPU' : 'CPU'; this.onStatus(`easydetect ${this.model.title} · ${this.ep}`); }
     else if (m.type === 'error') {
       this._stop();
       this.state = 'error'; // 다시 고르면 재시도
@@ -67,7 +87,7 @@ export class AiDetector {
       this.at = performance.now();
       this.detections = m.dets;
       this.ms = this.ms ? this.ms + (m.ms - this.ms) * 0.3 : m.ms;
-      this.onStatus(`easydetect ed-n · ${this.ep} · ${this.ms.toFixed(0)} ms`);
+      this.onStatus(`easydetect ${this.model.title} · ${this.ep} · ${this.ms.toFixed(0)} ms`);
     }
   }
 
@@ -94,7 +114,7 @@ export class AiDetector {
     g.font = `${Math.max(9, Math.round(12 * scale))}px sans-serif`;
     const h = Math.max(11, 15 * scale);
     for (const d of this.detections) {
-      const [x0, y0, x1, y1] = d.box.map((v) => v * scale), t = `AI ${COCO[d.cls] || d.cls} ${(d.conf * 100).toFixed(0)}%`, tw = g.measureText(t).width + 6;
+      const [x0, y0, x1, y1] = d.box.map((v) => v * scale), t = `AI ${tr(this.model.names[d.cls] || String(d.cls))} ${(d.conf * 100).toFixed(0)}%`, tw = g.measureText(t).width + 6;
       const tx = Math.max(0, Math.min(x0, g.canvas.width - tw)), ty = Math.min(y1, g.canvas.height - h);
       g.strokeStyle = COLOR; g.setLineDash([6, 4]);
       g.strokeRect(x0, y0, x1 - x0, y1 - y0);
