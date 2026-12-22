@@ -8,6 +8,7 @@ import { World } from './world.js';
 import { TourWorld } from './tour_world.js';
 import { PiDog, SPORT_ID } from './robot.js';
 import { Perception } from './perception.js';
+import { AiDetector } from './ai.js';
 import { Autonomy, AUTO_LABEL } from './behavior.js';
 import { SCENARIOS } from './scenarios.js';
 import { BridgeClient } from './bridge.js';
@@ -53,6 +54,7 @@ class App {
     if (this.physics) this.physics.initRobot(this.world.dock.x, this.world.dock.y, 0);
     this.perception = new Perception(this.renderer, this.scene, this.robot, this.world);
     this.perception.sources = () => [...this.agents, ...this.anomalies, ...this.world.detectables];
+    this.ai = new AiDetector(this.perception, (t) => { $('aiStatus').textContent = t; });
     this.auto = new Autonomy(this);
     this.bridge = new BridgeClient(this);
     this.teleop = new Teleop(this);
@@ -108,6 +110,7 @@ class App {
     this.agents = []; this.anomalies = [];
     this.world.buildNavGrid(0.5, 0.58);
     this.perception.tracks.clear();
+    this.ai.reset();
     this.events = [];
     $('log').innerHTML = '';
     $('scenario').value = id;
@@ -212,6 +215,8 @@ class App {
       const o = document.createElement('option'); o.value = id; o.textContent = sc.name; sel.appendChild(o);
     }
     $('btnStart').onclick = () => this.loadScenario(sel.value);
+    $('detectMode').value = this.ai.mode;
+    $('detectMode').onchange = (e) => this.ai.setMode(e.target.value);
     $('quality').value = GFX.name;
     $('quality').onchange = (e) => setQuality(e.target.value, $('scenario').value);
     $('night').onchange = (e) => this.setNight(e.target.checked);
@@ -565,8 +570,10 @@ class App {
 
     const po = $('pipOverlay'), g = po.getContext('2d');
     g.clearRect(0, 0, po.width, po.height);
-    this.perception.drawBoxes(g, po.width / CFG.cam.width);
-    $('detCount').textContent = this.perception.detections.length;
+    this.ai.update();
+    if (this.ai.showSim) this.perception.drawBoxes(g, po.width / CFG.cam.width);
+    if (this.ai.showAi) this.ai.drawBoxes(g, po.width / CFG.cam.width);
+    $('detCount').textContent = [this.ai.showSim && `${this.perception.detections.length} det`, this.ai.showAi && `AI ${this.ai.detections.length}`].filter(Boolean).join(' · ');
 
     this._uiT += dt; this._mapT += dt;
     if (this._uiT > 0.2) { this._uiT = 0; this._updateStatus(); }

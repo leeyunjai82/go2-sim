@@ -49,6 +49,7 @@ export const CFG = {
     jpegQuality: 0.8,
   },
   detect: {
+    aiConf: 0.4, // 실제 인식(ai.js) 최소 신뢰도
     hz: 8,
     range: 30,
     minBoxPx: 10,

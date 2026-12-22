@@ -8,6 +8,12 @@ const EN = {
   '[{}] ': '[{}] ', '[{}] {}': '[{}] {}',
   // ---- 상단/도움말/패널
   '추적 시점': 'Follow', '자유 시점': 'Free', '탑뷰': 'Top', '도움말': 'Help', '닫기': 'Close',
+  '카메라 탐지': 'Camera detection', '시뮬 정답 (실선)': 'Sim ground truth (solid)', '시뮬 정답 + easydetect (점선)': 'Sim ground truth + easydetect (dashed)',
+  'easydetect 실제 인식만 (점선)': 'easydetect only, real recognition (dashed)',
+  'easydetect 를 처음 켤 때 약 30~45 MB 를 내려받습니다': 'Downloads about 30-45 MB the first time easydetect is turned on',
+  'easydetect 는 카메라 영상만 보고 80종(COCO)을 찾습니다. 자동 대응은 시뮬 정답으로 동작합니다.': 'easydetect looks only at the camera image and finds 80 classes (COCO). Auto-respond still uses the sim ground truth.',
+  'easydetect 준비 중...': 'Preparing easydetect...', 'easydetect 모델 내려받는 중 {n}%': 'Downloading the easydetect model {n}%',
+  'easydetect 를 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 선택하세요.': 'Could not load easydetect. Check the internet connection and select it again.',
   '정답 표시(디버그)': 'Show ground truth (debug)', '조작': 'Controls', 'SDK 연결': 'SDK connection',
   'PiDog 모델 로딩 중...': 'Loading PiDog model...', '초기화 실패: {}': 'Initialization failed: {}',
   '시나리오': 'Scenario', '시작 / 리셋': 'Start / Reset', '야간': 'Night', '화질': 'Quality', '높음': 'High',

@@ -89,7 +89,8 @@ python bridge/pidog_teleop_relay.py --target real --iface enp3s0   # 실기
 | 지형 코스 | 사무동 남쪽 순환 코스 8구간: 험지(최대 9 cm) → 통나무 허들(8~14 cm) → 블록 밭(5~20 cm) → 틈 건너기(높이 30 cm, 틈 15/20/25 cm) → 시소(로봇 무게로 기울어짐) → 슬라럼 → 외나무다리(폭 50 cm, 높이 40 cm) → 사다리 탑(65°, 높이 1.5 m, 내려올 때는 계단). `지형 코스` 버튼으로 전체 또는 한 구간을 자율 통과, 방향키로 직접 통과도 가능 |
 | 사다리 | 정면(±20°, 좌우 25 cm 이내)에서 전진 `Move` 를 주면 오르기 시작, 위에서 뒤로 `Move` 를 주면 후진으로 내려감. 최대 0.2 m/s, `StopMove` 또는 명령 끊김이면 그 자리에서 버팀, `Damp` 나 0.6 m/s 이상 밀림이면 떨어짐. 별도 API 없음 |
 | 카메라 | 전방 카메라 PiP + 탐지 박스, `GetImageSample` 로 640×360 JPEG 제공 |
-| 탐지 | 웹 내장 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영). 실제 신경망 탐지는 클라이언트에서 카메라 프레임으로 수행 (예제 04) |
+| 탐지 | 기본 탐지기는 **정답 기반 모델**(시야각·거리·가림·조도·노이즈 반영)이며 자동 대응도 이것으로 동작 |
+| 실제 사물 인식 | `카메라 탐지` 칸에서 easydetect 를 켜면 카메라 영상을 브라우저 안에서 추론해 점선 박스로 표시 (`ed-n`, COCO 80종, WebGPU 또는 CPU). 정답 박스와 함께 또는 단독 표시, 선택은 저장됨. `?detect=sim\|both\|ai`. 실행 파일은 jsDelivr, 모델은 Hugging Face 에서 처음 한 번 내려받음 (영상은 외부로 보내지 않음) |
 
 내장 자율 행동도 `robot.sport(API_ID, param)` 만으로 로봇을 움직입니다. 즉 SportClient 를 쓰는 클라이언트와 같은 명령 경로입니다. SDK 명령이 들어오면 자동으로 "SDK 외부 제어" 모드로 바뀌어 내장 행동과 충돌하지 않습니다.
 
@@ -142,6 +143,8 @@ web/                    GitHub Pages 로 배포되는 시뮬레이터 (빌드 �
   js/world.js           월드, 지형(데크/계단/경사로) 높이, 충돌/가림 판정, 점유 격자
   js/nav.js             A* + 경로 추종 (출력 = Move(vx, vy, vyaw))
   js/perception.js      전방 카메라 렌더/JPEG, 시뮬 탐지기
+  js/ai.js              실제 사물 인식 (easydetect) 제어, 박스 표시
+  js/ai_worker.js       인식 추론 Worker (ONNX Runtime Web)
   js/behavior.js        자율 행동
   js/scenarios.js       시나리오
   js/agents.js          사람/이상 상황 객체
@@ -170,6 +173,7 @@ python tools/convert_meshes.py unitree_mujoco/unitree_robots/go2/assets web/asse
 - 로봇 메시·기구학 파라미터: unitree_mujoco (BSD-3-Clause, `web/assets/LICENSE-unitree_mujoco.txt`)
 - three.js r170 (MIT, `web/vendor/three/LICENSE`)
 - Rapier 3D `@dimforge/rapier3d-compat` 0.21.0 (Apache-2.0, `web/vendor/rapier/LICENSE`)
+- easydetect `ed-n` (Apache-2.0, D-FINE COCO 가중치. COCO 주석 CC BY 4.0), ONNX Runtime Web 1.30.0 (MIT): 저장소에 포함하지 않고 실행 시 내려받음
 - 재질 사진: Poly Haven, ambientCG — 모두 CC0 (`web/assets/textures/LICENSES.md`)
 - 3D 모델: Quaternius Animated Human, Rgsdev Free Low Poly Vehicles Pack, Poly Haven Painted Wooden Bench — 모두 CC0 (`web/assets/models/LICENSES.md`)
 - YOLOv8 가중치는 포함하지 않음 (AGPL-3.0)

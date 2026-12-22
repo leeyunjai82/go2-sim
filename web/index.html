@@ -28,7 +28,7 @@
     <div id="banner" class="hidden"></div>
     <div id="pip">
       <canvas id="pipOverlay"></canvas>
-      <div class="pip-label">FRONT CAMERA · <span id="detCount">0</span> det</div>
+      <div class="pip-label">FRONT CAMERA · <span id="detCount">0 det</span></div>
     </div>
     <div id="mapbox">
       <canvas id="minimap" width="300" height="246"></canvas>
@@ -78,6 +78,17 @@
       </div>
       <label class="chk"><input type="checkbox" id="autoRespond" checked> 탐지 시 자동 대응 (추적/현장 확인)</label>
       <div id="autoStatus" class="status-line"></div>
+    </section>
+
+    <section>
+      <h2>카메라 탐지 <small>(FRONT CAMERA)</small></h2>
+      <select id="detectMode" title="easydetect 를 처음 켤 때 약 30~45 MB 를 내려받습니다">
+        <option value="sim">시뮬 정답 (실선)</option>
+        <option value="both">시뮬 정답 + easydetect (점선)</option>
+        <option value="ai">easydetect 실제 인식만 (점선)</option>
+      </select>
+      <div id="aiStatus" class="status-line"></div>
+      <div class="dim">easydetect 는 카메라 영상만 보고 80종(COCO)을 찾습니다. 자동 대응은 시뮬 정답으로 동작합니다.</div>
     </section>
 
     <section>

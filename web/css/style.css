@@ -47,6 +47,8 @@ code { background: #0b0e12; padding: 1px 4px; border-radius: 4px; font-size: 11p
   position: absolute; left: 12px; bottom: 12px; width: 400px; height: 225px; border: 1px solid #3a4656;
   border-radius: 6px; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,.4);
 }
+.pip-label { z-index: 1; }
+#detectMode { width: 100%; }
 #pipOverlay { position: absolute; inset: 0; width: 100%; height: 100%; }
 .pip-label {
   position: absolute; left: 6px; top: 5px; font-size: 11px; background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 4px;
