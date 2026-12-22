@@ -106,7 +106,7 @@ class App {
     for (const a of this.agents) a.dispose();
     for (const a of this.anomalies) a.dispose();
     this.agents = []; this.anomalies = [];
-    this.world.buildNavGrid(0.5, 0.58);
+    this.world.buildNavGrid(0.5, 0.58, this.robot.stepMax);
     this.perception.tracks.clear();
     this.ai.reset();
     this.events = [];
@@ -209,8 +209,16 @@ class App {
       const o = document.createElement('option'); o.value = id; o.textContent = sc.name; sel.appendChild(o);
     }
     $('btnStart').onclick = () => this.loadScenario(sel.value);
+    const describe = () => {
+      $('detectDesc').textContent = {
+        sim: '실선: 시뮬이 이미 아는 위치로 만든 박스입니다. AI 가 아니며 거리·가림·어두움에 따라 놓치는 것만 흉내 냅니다.',
+        both: '실선(정답)과 점선(AI)을 겹쳐, AI 가 놓치거나 틀린 것을 비교합니다.',
+        ai: '점선: AI 가 카메라 영상만 보고 찾은 박스입니다. 실기에 가장 가까운 화면입니다.',
+      }[this.ai.mode];
+    };
     $('detectMode').value = this.ai.mode;
-    $('detectMode').onchange = (e) => this.ai.setMode(e.target.value);
+    $('detectMode').onchange = (e) => { this.ai.setMode(e.target.value); describe(); };
+    describe();
     $('detectModel').value = this.ai.modelId;
     $('detectModel').onchange = (e) => this.ai.setModel(e.target.value);
     $('quality').value = GFX.name;
@@ -333,12 +341,21 @@ class App {
   /** 로봇마다 다른 버튼과 문구 */
   _initRobotUI() {
     const r = this.robot, sel = $('speedLevel');
-    const make = ([label, sdk, api, param]) => {
+    const make = ([label, sdk, api, param, hold]) => {
       const b = document.createElement('button');
       b.innerHTML = '<span></span><small></small>';
       b.firstChild.textContent = label;
       b.lastChild.textContent = sdk;
+      if (api === undefined && !hold) { b.disabled = true; return b; }
       if (label === '힘 풀기') { b.className = 'danger'; b.title = '관절 힘이 빠집니다. 서 있으면 쓰러집니다'; }
+      if (hold === true) { this._holdButton(b, api, param); return b; }
+      if (hold) { // SDK 요청이 없는 동작
+        b.onclick = () => {
+          if (this.teleop.route === 'dds') this.log('warn', `${label}: 릴레이로 보내지 않는 동작 (화면의 시뮬에만 적용)`);
+          r.local(hold, param);
+        };
+        return b;
+      }
       // 버튼도 방향키와 같은 경로(시뮬 직접 / DDS 릴레이)로 SDK 요청을 보낸다
       b.onclick = () => { this.teleop.request(api, param); if (label !== '정지') this.auto.held = true; };
       return b;
@@ -346,18 +363,43 @@ class App {
     $('sportBtns').prepend(...r.buttons.common.map(make));
     $('ownTitle').textContent = r.buttons.ownTitle;
     $('ownBtns').append(...r.buttons.own.map(make));
+    sel.hidden = !r.speedModes.length;
     sel.innerHTML = r.speedModes.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
     sel.value = r.speedLevel;
     sel.onchange = (e) => { const c = r.speedCmd(+e.target.value); this.teleop.request(c.api_id, c.param); };
     $('apiClient').textContent = `(${r.client} 와 동일 ID)`;
     $('teleClient').textContent = `(${r.client}.${r.moveLabel} 과 같은 요청)`;
     if (r.id === 'pidog') return;
-    $('apiTitle').textContent = 'Loco API';
-    $('stateTopic').textContent = '(rt/lowstate, rt/odommodestate)';
+    $('apiTitle').textContent = r.apiTitle || 'Loco API';
+    $('stateTopic').textContent = r.stateTopic || '(rt/lowstate, rt/odommodestate)';
     $('autoRecoveryText').textContent = '넘어지면 자동 복구 (시뮬 전용)';
+    if (r.dpadButtons) { // 바퀴형: 기립/엎드림 자리에 높이 기둥
+      for (const [act, [label, sdk, api, param]] of Object.entries(r.dpadButtons)) {
+        const b = $('dpad').querySelector(`[data-act="${act}"]`);
+        b.textContent = label.split(' ')[1]; b.title = `${label} (${sdk})`; b.onclick = null;
+        this._holdButton(b, api, param);
+      }
+      for (const d of ['sl', 'sr']) $('dpad').querySelector(`[data-dir="${d}"]`).disabled = true; // 옆걸음 없음
+      return;
+    }
     $('dpad').querySelector('[data-act="stand"]').title = `SetFsmId ${r.standSequence(1).map((x) => x[0]).join(' → ')}`;
     const d = $('dpad').querySelector('[data-act="down"]');
-    d.textContent = '쪼그림'; d.title = 'Squat';
+    [d.textContent, d.title] = r.downLabel;
+  }
+
+  /** 누르는 동안 10 Hz 로 요청을 반복하고, 떼면 0 을 보내 멈추는 버튼 */
+  _holdButton(b, api, param) {
+    let t = 0;
+    const up = () => { if (!t) return; clearInterval(t); t = 0; b.classList.remove('on'); this.teleop.request(api, { data: 0 }); };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); b.setPointerCapture?.(e.pointerId);
+      if (t) return;
+      b.classList.add('on');
+      this.teleop.request(api, param);
+      t = setInterval(() => this.teleop.request(api, param, true), 100);
+    });
+    for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(n, up);
+    addEventListener('blur', up);
   }
 
   _resize() {

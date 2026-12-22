@@ -86,6 +86,9 @@ export class BridgeClient {
       case 'lowcmd':
         app.robot.applyLowCmd(m.q, m.kp);
         break;
+      case 'waist_cmd':
+        if (app.robot.applyWaist) app.robot.applyWaist(m.q);
+        break;
       case 'arm_sdk':
         if (app.robot.applyArmSdk) app.robot.applyArmSdk(m.q, m.weight);
         break;

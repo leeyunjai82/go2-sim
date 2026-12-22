@@ -167,14 +167,15 @@ export class PathFollower {
     if (this.side) {
       const s = this.side;
       s.t += dt;
-      if (s.t < 1.8) return { vx: s.t < 0.6 ? -0.4 : 0.15, vy: 0.5 * s.dir, wz: 0, done: false };
+      if (robot.turnIn && s.t < 2.4) return { vx: s.t < 1.4 ? -0.4 : 0, vy: 0, wz: s.t < 1.4 ? 0 : 0.6 * s.dir, done: false }; // 옆걸음이 없는 바퀴형
+      if (s.t < 1.8 && !robot.turnIn) return { vx: s.t < 0.6 ? -0.4 : 0.15, vy: 0.5 * s.dir, wz: 0, done: false };
       this.side = null;
       this.setGoal(robot, this.goal.x, this.goal.y, this.goal.yaw, this.goal.via);
       return { vx: 0, vy: 0, wz: 0, done: !this.path };
     }
     const e = wrapPi(Math.atan2(tgt.y - p.y, tgt.x - p.x) - robot.yaw);
     const wz = clamp(2.2 * e, -2.0, 2.0);
-    let vx = Math.abs(e) > 0.9 ? 0 : this.vmax * Math.cos(e) ** 2;
+    let vx = Math.abs(e) > (robot.turnIn || 0.9) ? 0 : this.vmax * Math.cos(e) ** 2;
     if (last) vx = Math.min(vx, 0.25 + dist * 0.6);
     // 정체 감지 -> 옆으로 비켜서 재계획 (방향은 번갈아)
     if (robot.blocked && vx > 0.1) this.blockedT += dt; else this.blockedT = Math.max(0, this.blockedT - dt);

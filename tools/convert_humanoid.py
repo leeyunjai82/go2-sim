@@ -1,9 +1,11 @@
-"""Unitree 휴머노이드 URDF(unitree_ros, BSD-3-Clause)를 웹 시뮬용 GLB + 기구학 JSON 으로 변환.
+"""Unitree 휴머노이드/바퀴형 URDF(unitree_ros, BSD-3-Clause)를 웹 시뮬용 GLB + 기구학 JSON 으로 변환.
 
 사용법:
   pip install numpy trimesh scipy meshoptimizer
   python tools/convert_humanoid.py pion   <unitree_ros/robots> web/assets
   python tools/convert_humanoid.py pitron <unitree_ros/robots> web/assets
+  python tools/convert_humanoid.py pion-r <unitree_ros/robots> web/assets
+  python tools/convert_humanoid.py pion-d <unitree_ros/robots> web/assets
 
 - GLB: 링크마다 메시 1개(노드 이름 = 링크 이름), 링크 좌표계 기준.
 - JSON: 관절(부모/자식/원점/축/한계), 링크 재질, 질량. 값은 URDF 그대로이며 웹 쪽 humanoid.js 가 읽는다.
@@ -23,6 +25,14 @@ ROBOTS = {
              "more": {"torso_link": 14000, "head_link": 9000, "pelvis": 6000}},
     "pitron": {"urdf": "h2_description/H2.urdf", "skip": [], "faces": 5200,
                "more": {"torso_link": 14000, "head_yaw_link": 10000, "pelvis": 6000}},
+    # 발목 링크 봉과 크랭크는 URDF 에서 고정 관절이라 발목이 움직이면 어긋나므로 뺀다
+    "pion-r": {"urdf": "r1_description/R1.urdf", "root": "pelvis_link", "faces": 5200,
+               "skip": ["imu_in_pelvis_link", *[f"{s}_ankle_{k}" for s in ("left", "right") for k in
+                        ("A_link", "A_rod_link", "B_link", "B_rod_link", "constraint_A_link", "constraint_B_link")]],
+               "more": {"waist_yaw_link": 14000, "head_yaw_link": 9000, "pelvis_link": 6000}},
+    "pion-d": {"urdf": "g1_d_description/g1_d_with_dex1_1.urdf", "root": "AGV_link", "faces": 4200,
+               "skip": ["logo_link", "Lidar_Link"],
+               "more": {"torso_link": 14000, "head_link": 9000, "AGV_link": 6000, "Pitching_Link": 6000, "Yaw_Link": 6000}},
 }
 
 
@@ -68,7 +78,8 @@ def main():
             g.remove_unreferenced_vertices()
             total_out += len(g.faces)
             scene.add_geometry(g, node_name=lname, geom_name=lname)
-            info["mat"] = vis.find("material").get("name")
+            m_ = vis.find("material")
+            info["mat"] = m_.get("name") if m_ is not None else ""
             print(f"{lname:28s} {len(mesh.faces):7d} -> {len(g.faces):6d}  {g.bounds.round(3).tolist()}")
         links[lname] = info
     joints = []
@@ -79,10 +90,11 @@ def main():
             "name": j.get("name"), "parent": j.find("parent").get("link"), "child": j.find("child").get("link"),
             "xyz": nums(o.get("xyz")) if o is not None else [0, 0, 0],
             "rpy": nums(o.get("rpy")) if o is not None else [0, 0, 0],
-            **({} if fixed else {"axis": nums(a.get("xyz")), "lim": [float(lim.get("lower")), float(lim.get("upper"))]}),
+            **({} if fixed else {"axis": nums(a.get("xyz")), "lim": [float(lim.get("lower")), float(lim.get("upper"))] if lim is not None else [-1e9, 1e9]}),
+            **({"slide": True} if j.get("type") == "prismatic" else {}),
         })
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{name}.json").write_text(json.dumps({"root": "pelvis", "mass": round(mass, 3), "links": links, "joints": joints}, separators=(",", ":")))
+    (out / f"{name}.json").write_text(json.dumps({"root": cfg.get("root", "pelvis"), "mass": round(mass, 3), "links": links, "joints": joints}, separators=(",", ":")))
     scene.export(out / f"{name}.glb")
     print(f"faces {total_in} -> {total_out}, {(out / f'{name}.glb').stat().st_size / 1024:.0f} KB, mass {mass:.1f} kg")
 

@@ -1022,7 +1022,8 @@ export class World {
   }
 
   // ---------------------------------------------------------------- nav grid
-  buildNavGrid(res, inflate) {
+  /** stepMax: 이보다 높은 턱은 지나갈 수 없는 로봇(바퀴형)이면 그 주변도 막음 */
+  buildNavGrid(res, inflate, stepMax = 0) {
     const b = this.bounds;
     const W = Math.ceil((b.x1 - b.x0) / res), H = Math.ceil((b.y1 - b.y0) / res);
     const grid = new Uint8Array(W * H);
@@ -1037,6 +1038,20 @@ export class World {
         const lx = x * c - y * s, ly = x * s + y * c;
         const dx = Math.max(0, Math.abs(lx) - o.hx), dy = Math.max(0, Math.abs(ly) - o.hy);
         if (dx * dx + dy * dy < inflate * inflate) grid[j * W + i] = 1;
+      }
+    }
+    if (stepMax) {
+      const D = 0.1, R = 0.36, k = Math.ceil(R / res);
+      for (const t of this.terrain) {
+        for (let y = t.y0 - D; y <= t.y1 + D; y += D) for (let x = t.x0 - D; x <= t.x1 + D; x += D) {
+          const h = this.groundHeight(x, y);
+          if (Math.abs(this.groundHeight(x + D, y) - h) <= stepMax && Math.abs(this.groundHeight(x, y + D) - h) <= stepMax) continue;
+          const ci = Math.floor((x - b.x0) / res), cj = Math.floor((y - b.y0) / res);
+          for (let j = cj - k; j <= cj + k; j++) for (let i = ci - k; i <= ci + k; i++) {
+            if (i < 0 || j < 0 || i >= W || j >= H) continue;
+            if (Math.hypot(b.x0 + (i + 0.5) * res - x, b.y0 + (j + 0.5) * res - y) < R) grid[j * W + i] = 1;
+          }
+        }
       }
     }
     for (let i = 0; i < W; i++) { grid[i] = 1; grid[(H - 1) * W + i] = 1; }

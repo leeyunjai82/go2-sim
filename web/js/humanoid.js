@@ -1,4 +1,4 @@
-// 휴머노이드 로봇 (pion, pitron): URDF 기구학, 이족 보행, 넘어짐/복구, LocoClient API 상태기계.
+// 휴머노이드 로봇 (pion, pion-r, pitron): URDF 기구학, 이족 보행, 넘어짐/복구, LocoClient API 상태기계.
 //  - 관절/링크 값은 assets/<이름>.json (tools/convert_humanoid.py 가 unitree_ros URDF 에서 그대로 추출)
 //  - 보행은 기구학 모델: 몸통은 속도 명령을 적분하고, 발은 디딤 위치를 계획해 6자유도 다리 IK 로 맞춘다.
 //    관절 토크로 균형을 잡는 동역학 보행이 아니다. 넘어진 뒤에만 몸 전체가 동역학 강체로 바뀐다.
@@ -35,6 +35,13 @@ export const LOCO_API = {
   7101: 'SetFsmId', 7102: 'SetBalanceMode', 7103: 'SetSwingHeight', 7104: 'SetStandHeight', 7105: 'SetVelocity',
   7106: 'SetTaskId', 7107: 'SetSpeedMode', 7109: 'SetArmSdkStatus', 7007: 'GetArmSdkStatus', 7008: 'GetAvailableFsmIds',
 };
+// pion-r: unitree_sdk2py r1/loco 와 C++ r1_loco_api.hpp 에 있는 것만
+const R_API = [7001, 7002, 7101, 7105, 7106, 7107];
+const R_ARM = ['shoulder_pitch', 'shoulder_roll', 'shoulder_yaw', 'elbow', 'wrist_roll'];
+const R_JOINTS = [ // example/r1/low_level/r1_low_level_example.py 의 R1JointIndex 순서 (DDS 모터 칸은 띄엄띄엄 있어 브리지가 맞춘다)
+  ...SIDE_LEG.map((n) => `left_${n}`), ...SIDE_LEG.map((n) => `right_${n}`), 'waist_roll', 'waist_yaw',
+  ...R_ARM.map((n) => `left_${n}`), ...R_ARM.map((n) => `right_${n}`), 'head_pitch', 'head_yaw',
+];
 const ID = Object.fromEntries(Object.entries(LOCO_API).map(([k, v]) => [v, +k]));
 const ERR_NOT_IMPL = 3203, ERR_FSM = 7302, ERR_TASK = 7303;
 const UINT32_MAX = 4294967295;
@@ -54,6 +61,19 @@ const SPECS = {
     gaitT: 0.92, raise: 0.055, vmax: 1.5,
     own: [['보행 시작', 'Start 500', 7101, { data: 500 }], ['앉기/서기 전환', 'Squat2StandUp 706', 7101, { data: 706 }]],
   },
+  'pion-r': {
+    foot: 'ankle_roll_link',
+    // LocoClient (r1): StandUp 4, Start 811, GetUp 701(누운 상태에서 일어남), LieDown 702. 쪼그림(2)과 앉기(3)는 SDK 에서 막혀 있음.
+    // 같은 702 가 pion 에서는 "일어나기", 여기서는 "눕기" 이므로 번호를 섞어 쓰지 않도록 주의
+    fsm: { start: 811, stand: 4, squat: 702, lie: 701 }, loco: [811], lies: true,
+    fsmNames: { 0: 'ZeroTorque', 1: 'Damp', 4: 'StandUp', 701: 'GetUp', 702: 'LieDown', 811: 'Start' },
+    armSdkApi: false, apis: R_API, joints: R_JOINTS,
+    cam: { link: 'camera_link', tilt: 0.349, forward: 0.03 }, // URDF 의 장착각 그대로 (아래로 약 20°)
+    headPitch: 0.05,
+    crouch: 0.6, kcc: { r: 0.24, hh: 0.42, clear: 0.2 }, height: 1.2,
+    gaitT: 0.84, raise: 0.05, vmax: 1.3,
+    own: [],
+  },
   pitron: {
     foot: 'ankle_pitch_link',
     // 기립 순서 1(Damp) -> 4(StandUp) -> 703. 703 은 SDK 에서 rt/arm_sdk 예제에만 나오며 601(Start)과의 차이는 확인 필요 (시뮬은 같은 보행)
@@ -69,10 +89,10 @@ const SPECS = {
     own: [['보행 시작', 'Start 601', 7101, { data: 601 }]],
   },
 };
-const OWN_BUTTONS = [['돌아서 인사', 'WaveHand 1', 7106, { data: 1 }], ['악수', 'ShakeHand 2', 7106, { data: 2 }], ['악수 끝', 'ShakeHand 3', 7106, { data: 3 }],
-  ['높게 서기', 'HighStand', 7104, { data: UINT32_MAX }], ['낮게 서기', 'LowStand', 7104, { data: 0 }]];
+const OWN_BUTTONS = [['돌아서 인사', 'WaveHand 1', 7106, { data: 1 }], ['악수', 'ShakeHand 2', 7106, { data: 2 }], ['악수 끝', 'ShakeHand 3', 7106, { data: 3 }]];
+const HEIGHT_BUTTONS = [['높게 서기', 'HighStand', 7104, { data: UINT32_MAX }], ['낮게 서기', 'LowStand', 7104, { data: 0 }]];
 
-// SetSpeedMode 별 최고 전진 속도 [m/s] (Unitree 개발자 문서의 G1 표. pitron 도 같은 표를 쓰며 확인 필요)
+// SetSpeedMode 별 최고 전진 속도 [m/s] (Unitree 개발자 문서의 G1 표. pion-r, pitron 도 같은 표를 쓰며 확인 필요)
 const SPEED_MODE = [1.0, 2.0, 2.7, 3.0];
 const VX_SIM_MAX = 2.4;     // 발이 모두 뜨는 달리기 동작이 없어 시뮬에서는 여기까지
 
@@ -173,15 +193,16 @@ export class Humanoid {
     this.client = 'LocoClient';
     this.moveLabel = 'SetVelocity';
     this.recoverName = this.spec.fsmNames[this.spec.fsm.lie];
-    this.dockLabel = 'Squat';
     // 버튼 [화면 문구, 작은 글씨(SDK 이름과 번호), api_id, param]. common 은 모든 로봇이 같은 순서
     const F = this.spec.fsm, fsm = (label, id) => [label, `${this.spec.fsmNames[id]} ${id}`, ID.SetFsmId, { data: id }];
     this.buttons = {
-      common: [fsm('기립', F.stand), fsm('밸런싱', F.start), fsm('쪼그림', F.squat), fsm('앉기', 3), ['인사', 'WaveHand 0', ID.SetTaskId, { data: 0 }],
+      common: [fsm('기립', F.stand), fsm('밸런싱', F.start), fsm(this.spec.lies ? '눕기' : '쪼그림', F.squat),
+        this.spec.lies ? ['앉기', '지원 안 함'] : fsm('앉기', 3), ['인사', 'WaveHand 0', ID.SetTaskId, { data: 0 }],
         fsm('넘어짐 복구', F.lie), ['정지', 'StopMove', ID.SetVelocity, { velocity: [0, 0, 0], duration: 1 }], fsm('힘 풀기', 1)],
       ownTitle: '휴머노이드 전용',
-      own: [...this.spec.own, ...OWN_BUTTONS],
+      own: [...this.spec.own, ...OWN_BUTTONS, ...(this.allows(7104) ? HEIGHT_BUTTONS : [])],
     };
+    this.downLabel = this.spec.lies ? ['눕기', 'LieDown'] : ['쪼그림', 'Squat'];
     this.speedModes = SPEED_MODE.map((v, i) => [i, `SpeedMode ${i}`]);
 
     this.pos = V(); this.yaw = 0; this.roll = 0; this.pitch = 0;
@@ -204,13 +225,15 @@ export class Humanoid {
     this.care = null; this.blocked = false; this.climb = null;
   }
 
+  allows(api) { return this.spec.apis ? this.spec.apis.includes(api) : this.spec.armSdkApi || ![7007, 7008, 7109].includes(api); }
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   _emit(ev) { for (const fn of this.listeners) fn(ev); }
   get phys() { const p = this.world.physics; return p && p.robot ? p : null; }
   get standing() { return this.ctrl === 'loco' && !this.post; }
   get fallen() { return this.ctrl === 'fallen'; }
+  get lying() { return this.ctrl === 'lying'; }
   /** 자세 전환 또는 손동작 중이면 참 */
-  get anim() { return this.post || (this.gesture && this.gesture.busy) || null; }
+  get anim() { return this.post || (this.lying && this.lie.rec) || (this.gesture && this.gesture.busy) || null; }
 
   // ------------------------------------------------------------ 모델
   async load() {
@@ -230,6 +253,7 @@ export class Humanoid {
     const jointOf = {}, byChild = {};
     for (const j of spec.joints) byChild[j.child] = j;
     const get = (n) => (this.link[n] ||= new THREE.Group());
+    const order = (this.spec.joints || SDK_JOINTS).filter((n) => spec.joints.some((j) => j.axis && j.name === `${n}_joint`));
     this.drive = []; // {g, q0, axis, i}
     for (const j of spec.joints) {
       const g = get(j.child);
@@ -237,7 +261,7 @@ export class Humanoid {
       o.decompose(g.position, g.quaternion, g.scale);
       get(j.parent).add(g);
       if (j.axis) {
-        const n = j.name.replace('_joint', ''), i = SDK_JOINTS.indexOf(n);
+        const n = j.name.replace('_joint', ''), i = order.indexOf(n);
         jointOf[n] = { ...j, i };
         this.drive.push({ g, q0: g.quaternion.clone(), axis: V(...j.axis), i });
       }
@@ -245,14 +269,14 @@ export class Humanoid {
     this.root.add(this.link[spec.root]);
     for (const [n, m] of Object.entries(spec.links)) {
       if (!geo[n]) continue;
-      const foot = n.endsWith(this.spec.foot);
+      const foot = n.endsWith(this.spec.foot) && this.id !== 'pion-r';
       const me = new THREE.Mesh(toCreasedNormals(geo[n], 0.7), foot ? mat.rubber : mat[m.mat] || mat.white);
       me.castShadow = me.receiveShadow = true;
       this.link[n].add(me);
     }
-    this.n = SDK_JOINTS.filter((n) => jointOf[n]).length; // pion 29, pitron 31
-    this.lim = SDK_JOINTS.slice(0, this.n).map((n) => jointOf[n].lim);
-    this.J = Object.fromEntries(SDK_JOINTS.slice(0, this.n).map((n, i) => [n, i]));
+    this.n = order.length; // pion 29, pion-r 26, pitron 31
+    this.lim = order.map((n) => jointOf[n].lim);
+    this.J = Object.fromEntries(order.map((n, i) => [n, i]));
     this.com = Object.entries(spec.links).filter(([, l]) => l.com && l.mass > 0).map(([n, l]) => ({ g: this.link[n], c: V(...l.com), m: l.mass }));
     // 넘어짐/복구 때 지면에 닿는 점: 링크 경계 상자의 꼭짓점
     this.hullPts = [];
@@ -309,7 +333,7 @@ export class Humanoid {
       const T = l.fk(q0); return l.P[4].clone().applyMatrix4(T.clone().invert());
     });
     const zero = L.fk(q0).elements;
-    this.H = -zero[14] - (id0(this.id) ? 0.022 : 0.03);      // 무릎을 살짝 굽힌 서기 높이 (골반 원점 ~ 발바닥)
+    this.H = -zero[14] - (this.id === 'pitron' ? 0.03 : 0.022);      // 무릎을 살짝 굽힌 서기 높이 (골반 원점 ~ 발바닥)
     this.footX = zero[12];
     this.footY = Math.abs(zero[13]);
     // 무게중심이 발 중심 위에 오는 골반 앞뒤 위치
@@ -349,9 +373,10 @@ export class Humanoid {
       q[J[`${s}_shoulder_yaw`]] = 0;
       q[J[`${s}_elbow`]] = lerp(1.08, 0.75, c);
       q[J[`${s}_wrist_roll`]] = k * 0.1;
-      q[J[`${s}_wrist_pitch`]] = 0; q[J[`${s}_wrist_yaw`]] = 0;
+      if (`${s}_wrist_yaw` in J) { q[J[`${s}_wrist_pitch`]] = 0; q[J[`${s}_wrist_yaw`]] = 0; }
     }
-    q[J.waist_yaw] = 0; q[J.waist_roll] = 0; q[J.waist_pitch] = 0.3 * c;
+    q[J.waist_yaw] = 0; q[J.waist_roll] = 0;
+    if ('waist_pitch' in J) q[J.waist_pitch] = 0.3 * c;
     if ('head_pitch' in J) { q[J.head_pitch] = (this.spec.headPitch || 0) - 0.4 * c; q[J.head_yaw] = 0; }
   }
 
@@ -365,7 +390,7 @@ export class Humanoid {
 
   setHeadlight(on) { if (this.headlight) this.headlight.intensity = on ? 40 : 0; }
 
-  /** 시나리오 시작 자세: 쪼그려 앉음 */
+  /** 시나리오 시작 자세: 쪼그려 앉음 (pion-r 은 누워 있음) */
   reset() {
     this._clearFall();
     this.ctrl = 'joint';
@@ -384,6 +409,7 @@ export class Humanoid {
     this.off = { x: 0, y: 0, z: 0, r: 0, p: 0, y2: 0 };
     this._plant();
     this._solve(1);
+    if (this.spec.lies) this._layDown();
     this.qPrev = this.q.slice();
   }
 
@@ -404,23 +430,26 @@ export class Humanoid {
     switch (name) {
       case 'Move': return { api_id: ID.SetVelocity, param: { velocity: [p.x || 0, p.y || 0, p.z || 0], duration: 1 } };
       case 'StopMove': return { api_id: ID.SetVelocity, param: { velocity: [0, 0, 0], duration: 1 } };
-      case 'StandUp': return { api_id: ID.SetFsmId, param: { data: this.fallen ? F.lie : F.stand } };
+      case 'StandUp': return { api_id: ID.SetFsmId, param: { data: this.fallen || this.lying ? F.lie : F.stand } };
       case 'BalanceStand': return { api_id: ID.SetFsmId, param: { data: F.start } };
-      case 'RecoveryStand': return { api_id: ID.SetFsmId, param: { data: this.fallen ? F.lie : F.stand } };
+      case 'RecoveryStand': return { api_id: ID.SetFsmId, param: { data: this.fallen || this.lying ? F.lie : F.stand } };
       case 'StandDown': return { api_id: ID.SetFsmId, param: { data: F.squat } };
       case 'Damp': return { api_id: ID.SetFsmId, param: { data: 1 } };
-      case 'Sit': return { api_id: ID.SetFsmId, param: { data: 3 } };
+      case 'Sit': return { api_id: ID.SetFsmId, param: { data: this.spec.lies ? F.squat : 3 } };
       case 'Hello': return { api_id: ID.SetTaskId, param: { data: 0 } };
       case 'SpeedLevel': return { api_id: ID.SetSpeedMode, param: { data: clamp((+p.data || 0) + 1, 0, 3) } };
       default: return null;
     }
   }
 
-  /** 기립 순서 1 -> 4 -> 501|703 의 FSM 번호와 다음 단계까지 기다릴 시간. fsm: 지금 상태.
+  /** 기립 순서 1 -> 4 -> 501|703|811 의 FSM 번호와 다음 단계까지 기다릴 시간. fsm: 지금 상태.
    *  1(Damp)은 힘을 푸는 명령이라 이미 서 있거나 상태를 모르면 보내지 않는다 (보내면 쓰러짐) */
-  standSequence(fsm) {
+  standSequence(fsm, lying = false) {
     const F = this.spec.fsm, seq = [[F.stand, this.standDelay], [F.start, 0]];
     if (this.spec.loco.includes(fsm)) return [];
+    if (this.spec.lies && (lying || fsm === F.squat)) return [[F.stand, 3000], [F.lie, 5200], [F.start, 0]]; // 누워 있음: C++ SDK 의 GetUp() 처럼 4 -> 701
+    if (this.spec.lies && fsm === F.lie) return seq.slice(1);
+    if (this.spec.lies && fsm < 2) return [[1, 600], [F.stand, 0]]; // 매달려 있는지 누워 있는지 알 수 없어 여기까지만
     if (fsm === F.stand) return seq.slice(1);
     return [0, 1, 2, 3].includes(fsm) ? [[1, 600], ...seq] : seq;
   }
@@ -440,7 +469,7 @@ export class Humanoid {
   /** LocoClient 요청 처리. 반환 {code, data} 는 브리지 RPC 응답으로 그대로 전달 */
   sport(apiId, param = {}, source = 'local') {
     const name = LOCO_API[apiId];
-    if (!name || (!this.spec.armSdkApi && [7007, 7008, 7109].includes(+apiId))) return { code: ERR_NOT_IMPL };
+    if (!name || !this.allows(+apiId)) return { code: ERR_NOT_IMPL };
     let code = 0, data, label = name;
     const v = param.data;
     switch (name) {
@@ -485,9 +514,11 @@ export class Humanoid {
       if (id === 0 || id === 1) { this.fall.hold = true; this.fsm = id; }
       return 0;
     }
+    if (this.lying) return this._setFsmLying(id);
     const up = this.c < 0.5 && !(this.post && this.post.to > 0.5);
     if (id === 706) id = up ? 2 : 4;
-    if (id === 702) id = 4;
+    if (id === F.lie && id > 4) id = 4; // 이미 서 있으면 그대로
+    if (this.spec.lies && id === F.squat) { this.fsm = id; this._posture(1, MODE.LIE_DOWN); if (this.post) this.post.lie = true; else this._layDown(1.6); return 0; }
     switch (id) {
       case 0: case 1:
         this.fsm = id;
@@ -511,6 +542,88 @@ export class Humanoid {
     return 0;
   }
 
+  // ------------------------------------------------------------ 눕기 / 일어나기 (pion-r)
+  /** 누운 상태에서 받은 FSM: 701 만 일어남. 4 는 누운 채 관절만 고정 (SDK 의 GetUp() 도 4 를 보내고 3초 뒤 701 을 보냄) */
+  _setFsmLying(id) {
+    const L = this.lie, F = this.spec.fsm;
+    if (id === F.lie) { this.fsm = id; if (!L.up) this._getUp(); return 0; }
+    if (id === F.start) { if (L.up) L.start = id; return 0; }
+    if (L.up) return 0;
+    this.fsm = id;
+    this.mode = id === F.stand ? MODE.RECOVERY_STAND : id < 2 ? MODE.DAMPING : MODE.LIE_DOWN;
+    return 0;
+  }
+
+  /** 누운 자세들. d 만큼 뒤로 물러나 앉았다가 등을 댐. {mid, flat}: 관절각 */
+  _lieKeys() {
+    const J = this.J, mid = this._q0[1].slice(), flat = this._q0[0].slice();
+    const set = (q, hip, knee, ankle, sh, el) => { for (const l of ['left', 'right']) { q[J[`${l}_hip_pitch`]] = hip; q[J[`${l}_knee`]] = knee; q[J[`${l}_ankle_pitch`]] = ankle; q[J[`${l}_shoulder_pitch`]] = sh; q[J[`${l}_elbow`]] = el; } };
+    set(mid, -1.5, 1.5, -0.1, 0.75, 1.2);
+    set(flat, -0.06, 0.12, 0.2, 0.1, 1.0);
+    for (const q of [mid, flat]) this.lim.forEach((l, i) => { q[i] = clamp(q[i], l[0], l[1]); });
+    return { mid, flat };
+  }
+
+  /** 쪼그린 자세에서 뒤로 앉아 눕는다. dur 이 없으면 바로 누운 자세로 둔다 */
+  _layDown(dur = 0) {
+    const at = { x: this.pos.x, y: this.pos.y }, g = this.groundRef, yaw = this.yaw, d = V(Math.cos(yaw), Math.sin(yaw), 0), { mid, flat } = this._lieKeys();
+    const e = (p) => new THREE.Quaternion().setFromEuler(new THREE.Euler(0, p, yaw, 'ZYX')), p0 = V(at.x, at.y, g).addScaledVector(d, -this._balanceOf(1));
+    const end = { t: dur * 2, p: p0.clone().addScaledVector(d, -0.32), r: e(-Math.PI / 2), q: flat };
+    this.lie = { at, g, yaw, up: false, start: false, rec: null };
+    this.ctrl = 'lying'; this.c = 1; this.post = null; this.gesture = null; this.active = false;
+    this.mode = MODE.LIE_DOWN; this.fsm = this.spec.fsm.squat;
+    this.contact = [0, 0]; this.vel = { vx: 0, vy: 0, wz: 0 }; this.velWorld.set(0, 0, 0);
+    if (dur) {
+      this.lie.rec = { t: 0, g, keys: [{ t: 0, p: this.root.position.clone(), r: this.root.quaternion.clone(), q: this.q.slice() },
+        { t: dur, p: p0.clone().addScaledVector(d, -0.3), r: e(-0.45), q: mid }, end] };
+      return;
+    }
+    this._playRec(0, { t: 0, g, keys: [end, { ...end, t: 1 }] });
+  }
+
+  _getUp() {
+    const L = this.lie, { mid } = this._lieKeys(), d = V(Math.cos(L.yaw), Math.sin(L.yaw), 0), p0 = V(L.at.x, L.at.y, L.g).addScaledVector(d, -this._balanceOf(1));
+    const e = (p) => new THREE.Quaternion().setFromEuler(new THREE.Euler(0, p, L.yaw, 'ZYX'));
+    L.up = true;
+    L.rec = { t: 0, g: L.g, keys: [{ t: 0, p: this.root.position.clone(), r: this.root.quaternion.clone(), q: this.q.slice() },
+      { t: 1.3, p: p0.clone().addScaledVector(d, -0.3), r: e(-0.35), q: mid }, { t: 2.6, p: p0, r: e(this._pitchOf(1)), q: this._q0[1].slice() }] };
+    this.mode = MODE.RECOVERY_STAND;
+  }
+
+  _updateLying(dt) {
+    const L = this.lie;
+    this.contact = [0, 0];
+    this.groundRef = L.g;
+    if (!L.rec || !this._playRec(dt, L.rec)) return;
+    L.rec = null;
+    if (!L.up) return;
+    this.pos.set(L.at.x, L.at.y, 0);
+    this.yaw = L.yaw; this.roll = this.pitch = 0;
+    this.ctrl = 'joint'; this.c = 1;
+    this._plant();
+    this._posture(0, MODE.JOINT_LOCK, 1.6);
+    this.post.start = L.start;
+  }
+
+  /** 핵심 자세들을 이어 재생. 매 순간 몸의 가장 낮은 점이 지면에 닿게 함. 끝나면 true */
+  _playRec(dt, r) {
+    r.t += dt;
+    const k = r.t < r.keys[1].t || r.keys.length < 3 ? 0 : 1, A = r.keys[k], B = r.keys[k + 1], s = smooth((r.t - A.t) / (B.t - A.t));
+    this.q = A.q.map((v, i) => lerp(v, B.q[i], s));
+    const p = A.p.clone().lerp(B.p, s), quat = A.r.clone().slerp(B.r, s);
+    this._setRoot(p, quat); this._pose(this.q);
+    const z0 = p.z; p.z -= this._lowest(r.g);
+    if (k === 0 && r.t > 0) p.z = lerp(Math.max(z0, p.z), p.z, smooth(s * 3)); // 시작 순간 높이가 튀지 않게
+    this._setRoot(p, quat);
+    this.root.updateMatrixWorld(true);
+    this.pos.z = p.z;
+    if (this.fallen) { this.pos.x = p.x; this.pos.y = p.y; }
+    const e = new THREE.Euler().setFromQuaternion(quat, 'ZYX');
+    this.roll = e.x; this.pitch = e.y;
+    if (this.fallen) this.yaw = e.z;
+    return r.t >= r.keys[r.keys.length - 1].t;
+  }
+
   _setTask(t) {
     if (![0, 1, 2, 3].includes(t)) return ERR_TASK;
     if (this.ctrl === 'fallen' || this.c > 0.5) return 0;
@@ -522,7 +635,7 @@ export class Humanoid {
   /** rt/arm_sdk: 상체 관절 목표 (SDK 순서 배열)와 가중치 0~1 */
   applyArmSdk(q, weight) {
     const fsmOk = !this.spec.armSdkApi || [4, 703].includes(this.fsm);
-    if (!this.armSdkOn || !fsmOk || this.ctrl === 'fallen') return;
+    if (!this.armSdkOn || !fsmOk || this.ctrl === 'fallen' || this.lying) return;
     this.armSdk = { q, w: clamp(weight, 0, 1), t: this.time };
   }
 
@@ -531,7 +644,7 @@ export class Humanoid {
 
   push(vx, vy) {
     const v = Math.hypot(vx, vy);
-    if (this.ctrl === 'fallen' || v < 1e-3) return 'ignored';
+    if (this.ctrl === 'fallen' || this.lying || v < 1e-3) return 'ignored';
     if (this.phys && (v >= PUSH_FALL || (this.ctrl !== 'loco' && v >= 0.8 && this.c < 0.5))) {
       const k = clamp(v * 1.1, 1.2, 3) / v;
       this._startFall(V(this.velWorld.x + vx * 0.5, this.velWorld.y + vy * 0.5, 0.1), { x: -vy * k, y: vx * k, z: 0 });
@@ -641,17 +754,7 @@ export class Humanoid {
     this.contact = [0, 0];
     if (f.rec) {
       const r = f.rec;
-      r.t += dt;
-      const k = r.t < r.keys[1].t ? 0 : 1, A = r.keys[k], B = r.keys[k + 1], s = smooth((r.t - A.t) / (B.t - A.t));
-      this.q = A.q.map((v, i) => lerp(v, B.q[i], s));
-      const p = A.p.clone().lerp(B.p, s), quat = A.r.clone().slerp(B.r, s);
-      this._setRoot(p, quat); this._pose(this.q);
-      const z0 = p.z; p.z -= this._lowest(r.g);
-      if (k === 0) p.z = lerp(Math.max(z0, p.z), p.z, smooth(s * 3)); // 시작 순간 높이가 튀지 않게
-      this._setRoot(p, quat);
-      this.pos.set(p.x, p.y, p.z);
-      this._eulerFrom(quat);
-      if (r.t >= 2.7) {
+      if (this._playRec(dt, r)) {
         this.fall = null;
         this.pos.set(r.at.x, r.at.y, 0);
         this.yaw = r.yaw; this.roll = this.pitch = 0;
@@ -756,6 +859,7 @@ export class Humanoid {
     this.velWorldPrev.copy(this.velWorld);
     const p0 = this.root.position.clone(), q0 = this.root.quaternion.clone();
     if (this.ctrl === 'fallen') this._updateFallen(dt);
+    else if (this.lying) this._updateLying(dt);
     else {
       if (this.ctrl === 'loco') this._updateLoco(dt); else this._updatePosture(dt);
       if (this.ctrl !== 'fallen') { this._upperBody(dt); this._solve(dt); }
@@ -782,6 +886,7 @@ export class Humanoid {
       this.progress = s;
       if (s >= 1) {
         this.post = null; this.progress = 0; this.mode = P.endMode;
+        if (P.lie) { this._solve(dt); this._layDown(1.6); return; }
         if (P.collapse) {
           this._solve(dt);
           const c = Math.cos(this.yaw), sn = Math.sin(this.yaw);
@@ -926,18 +1031,19 @@ export class Humanoid {
     o.r = -0.028 * w * C; o.y2 = -0.1 * k * S;
     o.p = 0.02 * w + 0.035 * Math.max(0, this.vel.vx) * w;
     qt[J.waist_yaw] += -1.9 * o.y2; qt[J.waist_roll] += -0.9 * o.r;
-    qt[J.waist_pitch] += 0.03 * Math.max(0, this.vel.vx) * w;
+    const bend = (v) => { if ('waist_pitch' in J) qt[J.waist_pitch] += v; }; // pion-r 은 허리 숙임 관절이 없음
+    bend(0.03 * Math.max(0, this.vel.vx) * w);
     const A = 0.07 * w + 0.36 * k, run = clamp((Math.hypot(this.vel.vx, this.vel.vy) - 1.2) / 1.0, 0, 1) * w;
     for (const [s, m] of [['left', 1], ['right', -1]]) {
       qt[J[`${s}_shoulder_pitch`]] += m * A * S - 0.05 * run;
       qt[J[`${s}_elbow`]] += -0.24 * k * (1 - m * S) * 0.5 - 0.5 * run;
     }
-    // 시선: pitron 은 머리, pion 은 머리 관절이 없어 허리로 돌림
+    // 시선: pitron, pion-r 은 머리, pion 은 머리 관절이 없어 허리로 돌림
     const L = this.lookAt, ke = 1 - Math.exp(-dt * 4), stop = this.active || this.ctrl !== 'loco' ? 0 : 1;
     this.eulerCur.y += (L.y * stop - this.eulerCur.y) * ke;
     this.eulerCur.p += (L.p * stop - this.eulerCur.p) * ke;
-    if ('head_yaw' in J) { qt[J.head_yaw] += this.eulerCur.y; qt[J.head_pitch] += this.eulerCur.p; } else { qt[J.waist_yaw] += this.eulerCur.y; qt[J.waist_pitch] += this.eulerCur.p; }
-    if (!this.active && this.c < 0.5) qt[J.waist_pitch] += 0.006 * Math.sin(this.time * 1.7); // 서 있을 때 미세한 움직임
+    if ('head_yaw' in J) { qt[J.head_yaw] += this.eulerCur.y; qt[J.head_pitch] += this.eulerCur.p; } else { qt[J.waist_yaw] += this.eulerCur.y; bend(this.eulerCur.p); }
+    if (!this.active && this.c < 0.5) bend(0.006 * Math.sin(this.time * 1.7)); // 서 있을 때 미세한 움직임
 
     const g = this.gesture;
     if (g) {
@@ -1026,6 +1132,7 @@ export class Humanoid {
     this.groundRef = this.world.groundHeight(x, y); this.vz = 0; this.drop = 0;
     this.vel = { vx: 0, vy: 0, wz: 0 }; this.active = false; this.walk = 0;
     if (this.phys) this.phys.placeRobot(x, y, this.groundRef);
+    if (this.lying) { this._layDown(); return; }
     this._plant();
     this._solve(1);
     this.velWorld.set(0, 0, 0);
@@ -1053,4 +1160,3 @@ export class Humanoid {
   }
 }
 
-const id0 = (id) => id === 'pion';

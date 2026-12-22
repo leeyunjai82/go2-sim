@@ -115,12 +115,13 @@ export class Teleop {
       try {
         if (r.fallen && this.route === 'sim') { this.call('RecoveryStand'); return; }
         const fsm = this.route === 'dds' ? await this._remoteFsm() : r.fsm;
-        const seq = r.standSequence(fsm);
+        const seq = r.standSequence(fsm, this.route === 'sim' && r.lying);
         if (!seq.length) this.app.log('info', `이미 서 있음 (FSM ${fsm})`);
         for (const [id, wait] of seq) {
           this.request(7101, { data: id });
           if (wait) await new Promise((ok) => setTimeout(ok, wait));
         }
+        if (seq.length && seq[seq.length - 1][0] === 4) this.app.log('warn', '관절만 고정했습니다. 누워 있으면 넘어짐 복구(701), 거치대에 매달려 있으면 밸런싱(811)을 누르세요');
       } finally { this._standing = false; }
       return;
     }

@@ -194,7 +194,7 @@ export class Autonomy {
     S.t += dt;
     const finish = (ok, skip = false) => {
       S.results.push({ name: leg.name, ok, t: S.legT });
-      this.app.log(ok || skip ? 'info' : 'warn', `코스 ${S.leg + 1}/${legs.length} ${leg.name}: ${ok ? `통과 ${S.legT.toFixed(0)} s` : skip ? '건너뜀 (이 로봇은 오를 수 없음)' : '실패, 다음 구간으로'}`);
+      this.app.log(ok || skip ? 'info' : 'warn', `코스 ${S.leg + 1}/${legs.length} ${leg.name}: ${ok ? `통과 ${S.legT.toFixed(0)} s` : skip ? '건너뜀 (이 로봇은 지나갈 수 없음)' : '실패, 다음 구간으로'}`);
       S.tries = 0; S.legT = 0; S.blockT = 0;
       const last = S.leg === legs.length - 1;
       if (S.only || (last && !S.loop)) {
@@ -212,7 +212,7 @@ export class Autonomy {
       this.follow.clear();
     };
     if (S.tries >= 3) return finish(false);
-    if (leg.climb && !r.canClimb) return finish(false, true);
+    if ((leg.climb && !r.canClimb) || (r.canCross && (leg.pass ??= r.canCross(leg.wps)) === false)) return finish(false, true);
     const a0 = leg.wps[0];
     this.status = `${S.leg + 1}/${legs.length} ${leg.name}${S.wp < 0 ? ' 시작점으로 이동' : r.ctrl === 'climb' ? ' 등반 중' : ' 통과 중'}`;
     if (S.wp < 0) {

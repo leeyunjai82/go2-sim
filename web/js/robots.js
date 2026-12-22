@@ -1,8 +1,9 @@
 // 로봇 선택과 생성. 우선순위: ?robot= > 이전에 고른 값(localStorage) > pidog
+import { Wheeled } from './agv.js';
 import { Humanoid } from './humanoid.js';
 import { PiDog } from './robot.js';
 
-export const ROBOTS = { pidog: 'pidog (4족)', pion: 'pion (휴머노이드)', pitron: 'pitron (대형 휴머노이드)' };
+export const ROBOTS = { pidog: 'pidog (4족)', pion: 'pion (휴머노이드)', 'pion-r': 'pion-r (소형 휴머노이드)', 'pion-d': 'pion-d (바퀴형 휴머노이드)', pitron: 'pitron (대형 휴머노이드)' };
 const KEY = 'pidog.robot';
 
 function pick() {
@@ -15,7 +16,7 @@ function pick() {
 export const ROBOT_ID = pick();
 
 export async function createRobot(scene, world) {
-  const r = ROBOT_ID === 'pidog' ? new PiDog(scene, world) : new Humanoid(scene, world, ROBOT_ID);
+  const r = ROBOT_ID === 'pidog' ? new PiDog(scene, world) : ROBOT_ID === 'pion-d' ? new Wheeled(scene, world, ROBOT_ID) : new Humanoid(scene, world, ROBOT_ID);
   await r.load();
   return r;
 }

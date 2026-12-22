@@ -14,12 +14,21 @@
   PUB  rt/lowstate                              LowState_
   SUB  rt/lowcmd                                LowCmd_ (sport 모드 해제 시 관절 위치만 반영)
 
---robot pion (G1) / pitron (H2) 일 때:
+--robot pion (G1) / pion-r (R1) / pitron (H2) 일 때:
   RPC  rt/api/sport/request|response            LocoClient (SetFsmId, SetVelocity, ... api 7001~7109)
   PUB  rt/lowstate                              unitree_hg LowState_
   PUB  rt/odommodestate, rt/lf/odommodestate    unitree_go SportModeState_ (실기 토픽 이름은 펌웨어별 확인 필요)
   SUB  rt/arm_sdk                               unitree_hg LowCmd_ (상체 관절 목표 + 가중치)
   전신 rt/lowcmd 는 시뮬에 균형 동역학이 없어 받지 않는다.
+
+--robot pion-d (G1-D) 일 때:
+  RPC  rt/api/agv/request|response              AgvClient (Move 1001, HeightAdjust 1002)
+  PUB  rt/lowstate                              unitree_hg LowState_ (12, 14~28 번 모터만 유효)
+  PUB  rt/hispeed_state                         geometry_msgs Point32_ (y = 기둥 높이 m. x, z 는 뜻을 몰라 0)
+  PUB  rt/waistpitchstate                       unitree_hg MotorState_
+  PUB  rt/odommodestate, rt/lf/odommodestate    시뮬 편의용 (실기에 있는지 확인 필요)
+  SUB  rt/lowcmd                                unitree_hg LowCmd_ (팔 15~28, 허리 회전 12)
+  SUB  rt/waistpitchcmd                         unitree_hg MotorCmd_ (허리 숙임)
 
 실행:
   python bridge/pidog_sim_bridge.py               # domain 1, lo (unitree_mujoco 시뮬 관례)
@@ -48,13 +57,18 @@ from unitree_sdk2py.core.channel import (
     ChannelSubscriber,
 )
 from unitree_sdk2py.idl.default import (
+    geometry_msgs_msg_dds__Point32_,
     unitree_go_msg_dds__LowState_,
     unitree_go_msg_dds__SportModeState_,
     unitree_hg_msg_dds__LowState_,
+    unitree_hg_msg_dds__MotorState_,
 )
+from unitree_sdk2py.idl.geometry_msgs.msg.dds_ import Point32_
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import LowCmd_, LowState_, SportModeState_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_ as HGLowCmd_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_ as HGLowState_
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import MotorCmd_ as HGMotorCmd_
+from unitree_sdk2py.idl.unitree_hg.msg.dds_ import MotorState_ as HGMotorState_
 from unitree_sdk2py.rpc.server import Server
 from unitree_sdk2py.rpc.internal import (
     RPC_ERR_SERVER_API_NOT_IMPL,
@@ -79,7 +93,11 @@ from unitree_sdk2py.comm.motion_switcher.motion_switcher_api import (
     MOTION_SWITCHER_API_VERSION,
     MOTION_SWITCHER_SERVICE_NAME,
 )
+from unitree_sdk2py.utils.crc import CRC
 from websockets.asyncio.server import serve
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
+from agv_client import AGV_API_VERSION, AGV_SERVICE_NAME  # noqa: E402
 
 # sport_api.py 의 API ID 와 같은 값. 웹 쪽 robot.js 의 SPORT_API 표와 짝을 이룬다.
 SPORT_APIS = {
@@ -106,8 +124,18 @@ LOCO_APIS = {
 LOCO_APIS_PITRON = {7007: "GetArmSdkStatus", 7008: "GetAvailableFsmIds", 7109: "SetArmSdkStatus"}
 API_SET_VELOCITY = 7105
 ERR_LOCO_NOT_AVAILABLE = 7301
-# 모터 수와 rt/arm_sdk 가중치 칸 (SDK 예제의 kNotUsedJoint 위치)
-HUMANOIDS = {"pion": {"motors": 29, "weight": 29}, "pitron": {"motors": 31, "weight": 31}}
+# slots: 웹의 관절 순서 -> LowState_/LowCmd_ 의 모터 칸. weight: rt/arm_sdk 가중치가 들어오는 칸 (SDK 예제의 kNotUsedJoint 위치)
+# pion-r 은 모터 칸이 띄엄띄엄 있고(r1.h 의 joint_idx_in_idl), 가중치는 모터 칸이 아니라 mode_pr 에 0~100 으로 들어온다(r1_pub.h)
+HUMANOIDS = {
+    "pion": {"slots": list(range(29)), "weight": 29, "apis": LOCO_APIS},
+    "pion-r": {"slots": [*range(14), *range(15, 20), *range(22, 27), 29, 30], "weight": None,
+               "apis": {k: v for k, v in LOCO_APIS.items() if k in (7001, 7002, 7101, 7105, 7106, 7107)}},
+    "pitron": {"slots": list(range(31)), "weight": 31, "apis": {**LOCO_APIS, **LOCO_APIS_PITRON}},
+}
+# g1_agv_api.hpp
+WHEELED = "pion-d"
+AGV_APIS = {1001: "Move", 1002: "HeightAdjust"}
+ERR_AGV_MOVE, ERR_AGV_HEIGHT = 9102, 9103
 
 
 def log(*a):
@@ -221,7 +249,7 @@ class LocoServer(Server):
 
     def __init__(self, robot: str):
         super().__init__(SPORT_SERVICE_NAME)
-        self.apis = {**LOCO_APIS, **(LOCO_APIS_PITRON if robot == "pitron" else {})}
+        self.apis = HUMANOIDS[robot]["apis"]
 
     def Init(self):
         self._SetApiVersion(LOCO_API_VERSION)
@@ -249,6 +277,27 @@ class LocoServer(Server):
             log(f"loco {name} {param}{f' code {code}' if code else ''}")
         data = reply.get("data")
         return code, json.dumps(data) if data is not None else ""
+
+
+class AgvServer(Server):
+    """바퀴형 로봇의 AgvClient 가 부르는 RPC 서비스. 두 API 모두 주기 송신이라 바로 답한다"""
+
+    def __init__(self):
+        super().__init__(AGV_SERVICE_NAME)
+
+    def Init(self):
+        self._SetApiVersion(AGV_API_VERSION)
+        for api_id in AGV_APIS:
+            self._RegistHandler(api_id, functools.partial(self._handle, api_id), False)
+
+    def _handle(self, api_id: int, parameter: str):
+        err = ERR_AGV_MOVE if api_id == 1001 else ERR_AGV_HEIGHT
+        try:
+            param = json.loads(parameter) if parameter else {}
+        except json.JSONDecodeError:
+            return err, ""
+        ok = LINK.connected and LINK.notify({"type": "sport", "api_id": api_id, "api": AGV_APIS[api_id], "param": param})
+        return (0 if ok else err), ""
 
 
 class VideoServer(_BinaryFixServer):
@@ -384,7 +433,8 @@ class HumanoidStatePublisher(StatePublisher):
     """unitree_hg LowState_ + 주행거리계(SportModeState_)"""
 
     def __init__(self, robot: str, rate_hz: float, lf_rate_hz: float):  # noqa: super().__init__ 은 4족 토픽을 만들므로 부르지 않음
-        self.n = HUMANOIDS[robot]["motors"]
+        self.slots = HUMANOIDS[robot]["slots"] if robot in HUMANOIDS else list(range(29))
+        self.crc = CRC()
         self.rate = rate_hz
         self.lf_rate = lf_rate_hz
         self.high = unitree_go_msg_dds__SportModeState_()
@@ -411,15 +461,62 @@ class HumanoidStatePublisher(StatePublisher):
             imu.accelerometer[:] = [float(v) for v in s["accelerometer"]]
         lo = self.low
         lo.tick = self._tick & 0xFFFFFFFF
-        for i in range(self.n):
-            m = lo.motor_state[i]
+        for i, slot in enumerate(self.slots):
+            m = lo.motor_state[slot]
             m.mode = 0x01
             m.q = float(s["q"][i])
             m.dq = float(s["dq"][i])
+        lo.crc = self.crc.Crc(lo)
+
+
+class WheeledStatePublisher(HumanoidStatePublisher):
+    """팔/허리 관절은 rt/lowstate, 기둥 높이와 허리 숙임은 따로"""
+
+    def __init__(self, rate_hz: float, lf_rate_hz: float):
+        super().__init__(WHEELED, rate_hz, lf_rate_hz)
+        self.column = geometry_msgs_msg_dds__Point32_()
+        self.waist = unitree_hg_msg_dds__MotorState_()
+        self.pub_column = ChannelPublisher("rt/hispeed_state", Point32_)
+        self.pub_waist = ChannelPublisher("rt/waistpitchstate", HGMotorState_)
+        self.pub_column.Init()
+        self.pub_waist.Init()
+
+    def _fill(self, s: dict):
+        super()._fill(s)
+        self.column.y = float(s["column"])
+        self.waist.mode = 0x01
+        self.waist.q = float(s["q"][14])
+        self.waist.dq = float(s["dq"][14])
+        self.pub_column.Write(self.column)
+        self.pub_waist.Write(self.waist)
+
+
+class WheeledCmdRelay:
+    """rt/lowcmd(팔, 허리 회전)와 rt/waistpitchcmd(허리 숙임)를 웹으로 전달"""
+
+    def __init__(self, rate_hz: float = 50.0):
+        self.min_dt = 1.0 / rate_hz
+        self.last = 0.0
+        self.sub_low = ChannelSubscriber("rt/lowcmd", HGLowCmd_)
+        self.sub_low.Init(self._on_low, 10)
+        self.sub_waist = ChannelSubscriber("rt/waistpitchcmd", HGMotorCmd_)
+        self.sub_waist.Init(self._on_waist, 10)
+
+    def _on_low(self, msg: HGLowCmd_):
+        now = time.time()
+        if now - self.last < self.min_dt:
+            return
+        self.last = now
+        cmds = msg.motor_cmd[:29]
+        LINK.notify({"type": "lowcmd", "q": [float(c.q) for c in cmds], "kp": [float(c.kp) if c.mode else 0.0 for c in cmds]})
+
+    def _on_waist(self, msg: HGMotorCmd_):
+        if msg.mode and msg.kp > 0:
+            LINK.notify({"type": "waist_cmd", "q": float(msg.q)})
 
 
 class ArmSdkRelay:
-    """rt/arm_sdk: 상체 관절 목표를 웹으로 전달. 가중치는 SDK 예제와 같은 빈 모터 칸의 q"""
+    """rt/arm_sdk: 상체 관절 목표를 웹으로 전달. 가중치는 SDK 예제와 같은 빈 모터 칸의 q (pion-r 은 mode_pr)"""
 
     def __init__(self, robot: str, rate_hz: float = 50.0):
         self.cfg = HUMANOIDS[robot]
@@ -433,10 +530,11 @@ class ArmSdkRelay:
         if now - self.last < self.min_dt:
             return
         self.last = now
+        w = self.cfg["weight"]
         LINK.notify({
             "type": "arm_sdk",
-            "q": [float(c.q) for c in msg.motor_cmd[:self.cfg["motors"]]],
-            "weight": float(msg.motor_cmd[self.cfg["weight"]].q),
+            "q": [float(msg.motor_cmd[i].q) for i in self.cfg["slots"]],
+            "weight": msg.mode_pr / 100.0 if w is None else float(msg.motor_cmd[w].q),
         })
 
 
@@ -525,7 +623,7 @@ def start_http(web_dir: Path, host: str, port: int):
 def parse_args():
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(description="PiDog web sim <-> Unitree SDK2 DDS bridge")
-    ap.add_argument("--robot", choices=["pidog", *HUMANOIDS], default=os.environ.get("PIDOG_ROBOT", "pidog"))
+    ap.add_argument("--robot", choices=["pidog", *HUMANOIDS, WHEELED], default=os.environ.get("PIDOG_ROBOT", "pidog"))
     ap.add_argument("--domain", type=int, default=int(os.environ.get("PIDOG_DOMAIN", 1)),
                     help="DDS domain id (기본 1: unitree_mujoco 시뮬 관례, 실기는 0)")
     ap.add_argument("--iface", default=os.environ.get("PIDOG_IFACE", "lo"),
@@ -549,7 +647,8 @@ def main():
     ChannelFactoryInitialize(ARGS.domain, ARGS.iface)
 
     humanoid = ARGS.robot in HUMANOIDS
-    sport = LocoServer(ARGS.robot) if humanoid else SportServer()
+    wheeled = ARGS.robot == WHEELED
+    sport = LocoServer(ARGS.robot) if humanoid else AgvServer() if wheeled else SportServer()
     sport.Init()
     sport.Start(False)
     video = VideoServer()
@@ -559,10 +658,11 @@ def main():
     switcher.Init()
     switcher.Start(False)
     # 구독 객체는 지역 변수로 잡아 두어야 수신이 유지된다
-    cmd_sub = ArmSdkRelay(ARGS.robot) if humanoid else LowCmdRelay(switcher)  # noqa: F841
+    cmd_sub = (ArmSdkRelay(ARGS.robot) if humanoid else WheeledCmdRelay() if wheeled  # noqa: F841
+               else LowCmdRelay(switcher))
 
     pub = (HumanoidStatePublisher(ARGS.robot, ARGS.rate, ARGS.lf_rate) if humanoid
-           else StatePublisher(ARGS.rate, ARGS.lf_rate))
+           else WheeledStatePublisher(ARGS.rate, ARGS.lf_rate) if wheeled else StatePublisher(ARGS.rate, ARGS.lf_rate))
     threading.Thread(target=pub.run, daemon=True, name="state_pub").start()
 
     if ARGS.http_port:
