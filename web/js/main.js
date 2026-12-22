@@ -5,6 +5,7 @@ import { GFX, setQuality } from './gfx.js';
 import { Post } from './post.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { World } from './world.js';
+import { TourWorld } from './tour_world.js';
 import { PiDog, SPORT_ID } from './robot.js';
 import { Perception } from './perception.js';
 import { Autonomy, AUTO_LABEL } from './behavior.js';
@@ -35,7 +36,8 @@ class App {
 
     const params = new URLSearchParams(location.search);
     await preloadModels(); // 사람/차량 CC0 모델 (없으면 절차적 모델)
-    this.world = new World(this.scene, this.renderer);
+    const first = SCENARIOS[params.get('scenario')] || SCENARIOS.security;
+    this.world = new (first.world === 'tour' ? TourWorld : World)(this.scene, this.renderer);
     // 물리 엔진 (Rapier WASM). 로드 실패 또는 ?physics=0 이면 2D 충돌 + 해석적 지면 높이로 동작
     this.physics = null;
     if (params.get('physics') !== '0') {
@@ -93,6 +95,12 @@ class App {
   // ------------------------------------------------------------ scenario
   loadScenario(id) {
     const sc = SCENARIOS[id] || SCENARIOS.security;
+    if ((sc.world || 'site') !== this.world.kind) { // 배경이 다른 시나리오는 새로 불러온다
+      const u = new URL(location.href);
+      u.searchParams.set('scenario', id);
+      location.href = u.href;
+      return;
+    }
     this.scenarioId = id;
     this.scenario = sc;
     for (const a of this.agents) a.dispose();
@@ -170,7 +178,7 @@ class App {
           this.log('alert', `${what}! ${(d.conf * 100).toFixed(0)}% · ${d.dist.toFixed(1)} m · ${where}`, { thumb: this.perception.thumbnail(d), pos: d.pos });
           if (canRespond) this.auto.setMode('track', { target: ref });
         }
-      } else if (!ref.logged) {
+      } else if (!ref.logged && !this.scenario.casual) {
         this.log('info', `${ref.label} 확인 — 인가 인원, 경보 없음`, { thumb: this.perception.thumbnail(d) });
       }
     } else if (['fire', 'spill', 'box'].includes(ref.cls) && !ref.logged) {
@@ -224,6 +232,7 @@ class App {
         this.log('info', `외력: 옆에서 ${v.toFixed(1)} m/s 로 밀기 → ${{ fall: '넘어짐', stagger: '밀려남', ignored: '변화 없음' }[res]}`);
       };
     }
+    if (this.world.kind !== 'site') for (const id of ['btnDeck', 'btnCourse', 'courseSel']) $(id).disabled = true; // 산업단지 전용
     $('btnDeck').onclick = () => this.auto.setMode('goto', { x: -16, y: -13.8 });
     $('courseSel').innerHTML = `<option value="-1">전체 코스</option>${this.world.course.map((c, i) => `<option value="${i}">${i + 1} ${c.name}</option>`).join('')}`;
     $('btnCourse').onclick = () => {
@@ -342,6 +351,15 @@ class App {
     return [(x - b.x0) * s, (b.y1 - y) * s];
   }
 
+  _drawSiteBase(g) {
+    const z = this.world.zones.site;
+    const [sx0, sy0] = this._w2m(z.x0, z.y1), [sx1, sy1] = this._w2m(z.x1, z.y0);
+    g.fillStyle = '#30343a'; g.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
+    const pk = this.world.zones.park;
+    const [px0, py0] = this._w2m(pk.x0, pk.y1), [px1, py1] = this._w2m(pk.x1, pk.y0);
+    g.fillStyle = '#2f4a2a'; g.fillRect(px0, py0, px1 - px0, py1 - py0);
+  }
+
   _drawMapStatic() {
     const cv = $('minimap');
     const b = this.world.bounds;
@@ -350,12 +368,8 @@ class App {
     off.width = cv.width; off.height = cv.height;
     const g = off.getContext('2d');
     g.fillStyle = '#26331f'; g.fillRect(0, 0, off.width, off.height);
-    const z = this.world.zones.site;
-    const [sx0, sy0] = this._w2m(z.x0, z.y1), [sx1, sy1] = this._w2m(z.x1, z.y0);
-    g.fillStyle = '#30343a'; g.fillRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
-    const pk = this.world.zones.park;
-    const [px0, py0] = this._w2m(pk.x0, pk.y1), [px1, py1] = this._w2m(pk.x1, pk.y0);
-    g.fillStyle = '#2f4a2a'; g.fillRect(px0, py0, px1 - px0, py1 - py0);
+    if (this.world.drawMap) this.world.drawMap(g, (x, y) => this._w2m(x, y), this._mapScale);
+    else this._drawSiteBase(g);
     // 높이 지형 (데크/계단/경사로)
     for (const t of this.world.terrain) {
       const [ax, ay] = this._w2m(t.x0, t.y1), [bx, by] = this._w2m(t.x1, t.y0);
@@ -366,7 +380,7 @@ class App {
       if (!o.collide && o.kind !== 'canopy') continue;
       if (o.kind === 'canopy') continue;
       g.fillStyle = { wall: '#c9ccd1', rack: '#4a78c0', container: '#b0703a', car: '#7a8290', building: '#8a95a5',
-        tree: '#4d8a3e', bush: '#3d7032', fence: '#6a7078', fire: '#ff8020', box: '#ffd23b', railing: '#d8b020', edge: '#ffd23b' }[o.kind] || '#777';
+        tree: '#4d8a3e', bush: '#3d7032', fence: '#6a7078', landmark: '#c9b48a', fire: '#ff8020', box: '#ffd23b', railing: '#d8b020', edge: '#ffd23b' }[o.kind] || '#777';
       g.save();
       const [cx, cy] = this._w2m(o.cx, o.cy);
       g.translate(cx, cy); g.rotate(-o.rot);
@@ -377,6 +391,7 @@ class App {
     const d = this.world.dock;
     const [dx, dy] = this._w2m(d.x, d.y);
     g.fillStyle = '#1dd08a'; g.fillRect(dx - 3, dy - 3, 6, 6);
+    this.world.drawMapMarks?.(g, (x, y) => this._w2m(x, y));
     this._mapStatic = off;
   }
 
@@ -387,7 +402,7 @@ class App {
     if (route.length) {
       g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
       g.beginPath();
-      route.forEach((p, i) => { const [x, y] = this._w2m(p.x, p.y); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+      route.flatMap((p) => [...(p.via || []), p]).forEach((p, i) => { const [x, y] = this._w2m(p.x, p.y); i ? g.lineTo(x, y) : g.moveTo(x, y); });
       g.closePath(); g.stroke(); g.setLineDash([]);
       route.forEach((p, i) => {
         const [x, y] = this._w2m(p.x, p.y);

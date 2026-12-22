@@ -6,7 +6,7 @@ import { CFG, SIM } from './config.js';
 import { tr } from './i18n.js';
 import { OUTPUT_GLSL, ScreenPass } from './post.js';
 
-const CLS_COLOR = { person: '#ff3b3b', car: '#3bb0ff', fire: '#ff9a1a', spill: '#c45bff', box: '#ffd23b' };
+const CLS_COLOR = { person: '#ff3b3b', car: '#3bb0ff', fire: '#ff9a1a', spill: '#c45bff', box: '#ffd23b', landmark: '#36c2a0' };
 
 export class Perception {
   constructor(renderer, scene, robot, world) {
@@ -32,11 +32,11 @@ export class Perception {
     this.sources = () => [];
   }
 
-  _grab() {
+  _grab(camera = this.robot.camera) {
     const r = this.renderer, c = CFG.cam;
     const prev = r.getRenderTarget();
     r.setRenderTarget(this.hdr);
-    r.render(this.scene, this.robot.camera);
+    r.render(this.scene, camera);
     this.out.u.toneMappingExposure.value = r.toneMappingExposure;
     this.out.render(r, this.rt);
     r.readRenderTargetPixels(this.rt, 0, 0, c.width, c.height, this.pixels);
@@ -54,6 +54,12 @@ export class Perception {
     this._grab();
     const url = this.canvas.toDataURL('image/jpeg', quality);
     return url.slice(url.indexOf(',') + 1);
+  }
+
+  /** 임의 카메라로 찍은 사진 (data URL) */
+  photo(camera, quality = 0.88) {
+    this._grab(camera);
+    return this.canvas.toDataURL('image/jpeg', quality);
   }
 
   /** 이벤트 로그용 썸네일 (탐지 박스 포함) */

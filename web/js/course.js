@@ -33,7 +33,8 @@ function solid(W, x0, x1, y0, y1, h) {
   W.terrainColliders.push({ type: 'box', x0, x1, y0, y1, z0: 0, z1: h });
 }
 
-function board(W, text, x, y, phi) {
+/** 길가 안내판. phi = 바라보는 방향 */
+export function board(W, text, x, y, phi) {
   const cv = document.createElement('canvas');
   cv.width = 384; cv.height = 112;
   const g = cv.getContext('2d');

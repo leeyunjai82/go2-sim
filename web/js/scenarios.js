@@ -1,6 +1,7 @@
 // 시나리오 정의: 순찰 경로, 등장 객체, 목표.
 import { Person, Anomaly } from './agents.js';
 import { SIM } from './config.js';
+import { tour } from './tour.js';
 
 const P = (x, y, scan = false) => ({ x, y, scan });
 
@@ -167,4 +168,6 @@ export const SCENARIOS = {
     onDetect() {},
     objectives() { return [['모드', '자유']]; },
   },
+
+  tour, // tour.js: 세계 명소 투어 (별도 월드)
 };

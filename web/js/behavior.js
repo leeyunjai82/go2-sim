@@ -66,12 +66,13 @@ export class Autonomy {
     this.mode = mode;
     this.follow.clear();
     this.scan = null;
-    this.follow.vmax = mode === 'track' ? 2.6 : 1.5;
+    this.follow.vmax = mode === 'track' ? 2.6 : mode === 'patrol' ? this.app.scenario.speed || 1.5 : 1.5;
     if (r.standing) { this.call('StopMove'); }
     if (mode === 'patrol') {
       this.route = opts.route || this.route;
       if (!this.route.length) { this.mode = 'idle'; return; }
       if (opts.wp !== undefined) this.wp = opts.wp;
+      else if (this.app.scenario.nextWp) this.wp = this.app.scenario.nextWp(this.app);
       else { // 가장 가까운 지점부터
         let best = 0, bd = Infinity;
         this.route.forEach((p, i) => { const d = Math.hypot(p.x - r.pos.x, p.y - r.pos.y); if (d < bd) { bd = d; best = i; } });
@@ -153,19 +154,19 @@ export class Autonomy {
       this.scan.t += dt;
       const k = Math.floor(this.scan.t / 1.2);
       const yaw = [0.4, -0.4, 0][Math.min(k, 2)];
-      if (this.scan.k !== k) { this.call('Euler', { x: 0, y: 0, z: yaw }); this.scan.k = k; }
-      this.status = `체크포인트 ${this.wp + 1}/${this.route.length} 감시 중`;
+      if (this.scan.k !== k) { this.call('Euler', { x: 0, y: wp.look || 0, z: wp.look ? yaw * 0.4 : yaw }); this.scan.k = k; } // look < 0: 위를 올려다봄
+      this.status = wp.name ? `${wp.name} 관람 중` : `체크포인트 ${this.wp + 1}/${this.route.length} 감시 중`;
       if (this.scan.t > 3.8) { this.scan = null; this.wp = (this.wp + 1) % this.route.length; this.pending = true; }
       return;
     }
     if (this.pending) {
       this.pending = false;
-      if (!this.follow.setGoal(this.robot, wp.x, wp.y)) {
+      if (!this.follow.setGoal(this.robot, wp.x, wp.y, wp.yaw ?? null, wp.via)) {
         this.app.log('warn', `경로 없음: 체크포인트 ${this.wp + 1} 건너뜀`);
         this.wp = (this.wp + 1) % this.route.length; this.pending = true; return;
       }
     }
-    this.status = `순찰: 체크포인트 ${this.wp + 1}/${this.route.length} 이동 (${this.world.zoneAt(wp.x, wp.y)})`;
+    this.status = wp.name ? `${wp.name}(으)로 달리는 중` : `순찰: 체크포인트 ${this.wp + 1}/${this.route.length} 이동 (${this.world.zoneAt(wp.x, wp.y)})`;
     if (this._drive(dt)) {
       if (wp.scan) { this.scan = { t: 0, k: -1 }; this.call('StopMove'); } else { this.wp = (this.wp + 1) % this.route.length; this.pending = true; }
       if (wp.scan) this.app.onCheckpoint(this.wp);

@@ -49,6 +49,16 @@ export class World {
     this.physics = null;
     this.lamps = [];
     this.windowMats = [];
+    this._layout();
+    this.mats = this._materials();
+    this._build();
+    this._lights();
+    this.buildNavGrid(0.5, 0.58);
+  }
+
+  /** 월드 크기, 충전소, 구역 (다른 배경은 이 함수와 _build 를 바꿔 끼운다) */
+  _layout() {
+    this.kind = 'site';
     this.bounds = { x0: -75, x1: 75, y0: -75, y1: 48 };
     this.dock = { x: 2, y: -36, yaw: Math.PI / 2 };
     this.zones = {
@@ -62,10 +72,6 @@ export class World {
       course: { x0: -41, x1: -5, y0: -1.2, y1: 7.4, name: '지형 코스' },
       site: { x0: -70, x1: 70, y0: -45, y1: 45, name: '단지' },
     };
-    this.mats = this._materials();
-    this._build();
-    this._lights();
-    this.buildNavGrid(0.5, 0.58);
   }
 
   _materials() {
@@ -607,8 +613,7 @@ export class World {
     this.box(9, -42.75, 2.6, 0.05, 1.2, M.glass, { z0: 1.2, collide: false, occlude: false, kind: 'window' });
   }
 
-  _lampPosts() {
-    const pts = [[-50, -9], [-30, -9], [-10, -9], [10, -9], [30, -9], [50, -9], [-5, -30], [5, -20], [33, -1], [-20, 4]];
+  _lampPosts(pts = [[-50, -9], [-30, -9], [-10, -9], [10, -9], [30, -9], [50, -9], [-5, -30], [5, -20], [33, -1], [-20, 4]]) {
     const poleG = new THREE.CylinderGeometry(0.08, 0.1, 6, 8);
     for (const [x, y] of pts) {
       const p = new THREE.Mesh(poleG, this.mats.post);
@@ -721,7 +726,7 @@ export class World {
       L.intensity = this.night ? 120 : 0;
     });
     const z = this.zones.warehouse;
-    this.roof.visible = !(x > z.x0 - 2 && x < z.x1 + 2 && y > z.y0 - 2 && y < z.y1 + 2);
+    if (z) this.roof.visible = !(x > z.x0 - 2 && x < z.x1 + 2 && y > z.y0 - 2 && y < z.y1 + 2);
   }
 
   /** 밝기 계수 0~1 (탐지 신뢰도에 사용) */
@@ -733,7 +738,7 @@ export class World {
       if (d < 14) L = Math.max(L, 0.9 - d * 0.04);
     }
     const z = this.zones.warehouse;
-    if (x > z.x0 && x < z.x1 && y > z.y0 && y < z.y1) L = Math.max(L, 0.8);
+    if (z && x > z.x0 && x < z.x1 && y > z.y0 && y < z.y1) L = Math.max(L, 0.8);
     if (camPos && camDir) { // 헤드라이트 원뿔
       const v = new THREE.Vector3(x - camPos.x, y - camPos.y, 0);
       const d = v.length();
@@ -979,7 +984,7 @@ export class World {
   segmentBlocked(a, b, ignore) {
     const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
     for (const o of this.obstacles) {
-      if (!o.occlude || o === ignore) continue;
+      if (!o.occlude || o === ignore || (ignore && o.owner === ignore)) continue;
       const ext = Math.max(o.hx, o.hy);
       if (Math.max(a.x, b.x) < o.cx - ext || Math.min(a.x, b.x) > o.cx + ext
         || Math.max(a.y, b.y) < o.cy - ext || Math.min(a.y, b.y) > o.cy + ext) continue;

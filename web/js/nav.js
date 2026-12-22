@@ -126,9 +126,18 @@ export class PathFollower {
     this.status = 'idle';
   }
 
-  setGoal(robot, x, y, finalYaw = null) {
-    this.goal = { x, y, yaw: finalYaw };
-    this.path = planPath(this.world, robot.pos.x, robot.pos.y, x, y);
+  /** via = 거쳐 갈 점들(도로 중심선 등). 로봇에서 가장 가까운 점부터 이어 달리며, 그 점까지만 A* 로 찾는다 */
+  setGoal(robot, x, y, finalYaw = null, via = null) {
+    this.goal = { x, y, yaw: finalYaw, via };
+    const p = robot.pos;
+    let rest = [];
+    if (via && via.length) {
+      const d = via.map((q) => Math.hypot(q.x - p.x, q.y - p.y)), k = d.indexOf(Math.min(...d));
+      if (d[k] < Math.hypot(x - p.x, y - p.y)) rest = [...via.slice(k + (d[k] < 1.5 ? 1 : 0)), { x, y }];
+    }
+    const first = rest[0] || { x, y };
+    this.path = planPath(this.world, p.x, p.y, first.x, first.y);
+    if (this.path) this.path.push(...rest.slice(1));
     this.idx = 1;
     this.blockedT = 0;
     this.status = this.path ? 'moving' : 'no_path';
@@ -160,7 +169,7 @@ export class PathFollower {
       s.t += dt;
       if (s.t < 1.8) return { vx: s.t < 0.6 ? -0.4 : 0.15, vy: 0.5 * s.dir, wz: 0, done: false };
       this.side = null;
-      this.setGoal(robot, this.goal.x, this.goal.y, this.goal.yaw);
+      this.setGoal(robot, this.goal.x, this.goal.y, this.goal.yaw, this.goal.via);
       return { vx: 0, vy: 0, wz: 0, done: !this.path };
     }
     const e = wrapPi(Math.atan2(tgt.y - p.y, tgt.x - p.x) - robot.yaw);

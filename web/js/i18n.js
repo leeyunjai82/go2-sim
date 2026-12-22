@@ -3,6 +3,9 @@
 // 그래서 이미 쌓인 로그도 즉시 바뀌고, SDK/DDS 로 나가는 데이터는 언어와 무관하다.
 // 새 문구를 추가하면 아래 EN 표에 한 줄 추가한다. {} = 아무 값(다시 번역), {n} = 숫자.
 const EN = {
+  // ---- 앞머리 [..] 는 다른 규칙보다 먼저 떼어 낸다 (위에 있는 규칙이 우선)
+  '[시뮬] 침입자 출현 ({}) — 로봇에게는 보이지 않는 정보': '[Sim] Intruder appeared ({}) — not known to the robot',
+  '[{}] ': '[{}] ', '[{}] {}': '[{}] {}',
   // ---- 상단/도움말/패널
   '추적 시점': 'Follow', '자유 시점': 'Free', '탑뷰': 'Top', '도움말': 'Help', '닫기': 'Close',
   '정답 표시(디버그)': 'Show ground truth (debug)', '조작': 'Controls', 'SDK 연결': 'SDK connection',
@@ -80,7 +83,6 @@ const EN = {
   '충전 스테이션 도킹 — 충전 시작': 'Docked at the charging station — charging started',
   '{} 시야에서 놓침 — 이전 임무 복귀': 'Lost sight of {} — returning to previous task', '{} 까지 경로 없음': 'No path to {}',
   '{}에게 경고 동작(Hello) 수행': 'Performed warning gesture (Hello) at {}', '보안요원 인계 완료 — 순찰 복귀': 'Handed over to security — resuming patrol',
-  '[시뮬] 침입자 출현 ({}) — 로봇에게는 보이지 않는 정보': '[Sim] Intruder appeared ({}) — not known to the robot',
   '점검 완료: 이상 {n}건 모두 발견': 'Inspection complete: all {n} anomalies found',
   '실종자 발견! 소요 {n} s, 위치 ({n}, {n})': 'Missing person found! Took {n} s, at ({n}, {n})',
   // ---- 시나리오
@@ -98,13 +100,30 @@ const EN = {
     'Drive around the site with no events, or connect an SDK client for testing. A few workers walk around.',
   '침입자 출현': 'Intruders', '탐지': 'Detected', '확보': 'Secured', '평균 탐지 소요': 'Avg. detection time', '이상 발견': 'Anomalies found',
   '완료': 'Done', '점검 중': 'Inspecting', '발견': 'Found', '수색 중': 'Searching', '경과': 'Elapsed', '통과': 'Passed', '시간': 'Time', '모드': 'Mode', '자유': 'Free',
+  // ---- 세계 명소 투어
+  '세계 명소 투어': 'World landmarks tour',
+  '세계 명소 8곳의 축소 모형을 잇는 순환 코스입니다. 명소마다 스탬프와 기념사진을 모읍니다. 수동으로 바꿔 방향키로 달리거나 SDK 로 조종해도 똑같이 기록됩니다.':
+    'A loop course past scale models of 8 world landmarks. Collect a stamp and a souvenir photo at each one. Driving with the arrow keys (Manual) or the SDK is recorded the same way.',
+  '거리': 'Distance', '속도': 'Speed', '스탬프': 'Stamps', '다음 명소': 'Next', '완주': 'Finished', '결승선': 'Finish line', '사진 저장': 'Save photo', '관광 코스': 'Tour course',
+  '{} 관람 중': 'Viewing {}', '{}(으)로 달리는 중': 'Running to {}', '스탬프 획득: {} ({n}/{n})': 'Stamp collected: {} ({n}/{n})',
+  '명소 발견: {} · {n} m': 'Landmark spotted: {} · {n} m', '완주! {n} km, {}': 'Finished! {n} km, {}',
+  '광화문': 'Gwanghwamun', '첨성대': 'Cheomseongdae', '이쓰쿠시마 도리이': 'Itsukushima Torii', '타지마할': 'Taj Mahal', '피라미드': 'Great Pyramid', '피사의 사탑': 'Leaning Tower of Pisa', '에펠탑': 'Eiffel Tower', '빅벤': 'Big Ben',
+  '대한민국 서울': 'Seoul, Korea', '대한민국 경주': 'Gyeongju, Korea', '일본 히로시마': 'Hiroshima, Japan', '인도 아그라': 'Agra, India', '이집트 기자': 'Giza, Egypt', '이탈리아 피사': 'Pisa, Italy', '프랑스 파리': 'Paris, France', '영국 런던': 'London, UK',
+  '경복궁의 정문입니다. 1395년에 처음 세워졌고 지금 모습은 2010년에 복원됐습니다.': 'The main gate of Gyeongbokgung Palace. First built in 1395; restored to its current form in 2010.',
+  '7세기 신라 때 쌓은 천문 관측대입니다. 높이는 약 9 m이고 이 모형은 실물 크기에 가깝습니다.': 'An astronomical observatory built in 7th-century Silla. It is about 9 m tall, and this model is close to full size.',
+  '밀물 때 바다 위에 떠 있는 듯 보이는 문입니다. 높이 약 16.6 m, 지금의 문은 1875년에 세워졌습니다.': 'A gate that seems to float on the sea at high tide. About 16.6 m tall; the current gate dates from 1875.',
+  '무굴 황제 샤자한이 왕비를 위해 지은 묘당입니다. 1632년에 착공했고 높이는 약 73 m입니다.': 'A mausoleum built by the Mughal emperor Shah Jahan for his wife. Work began in 1632; it is about 73 m tall.',
+  '쿠푸 왕의 대피라미드입니다. 기원전 2560년경에 세워졌고 처음 높이는 약 147 m였습니다.': 'The Great Pyramid of Khufu, built around 2560 BC. It was originally about 147 m tall.',
+  '1173년에 착공한 종탑입니다. 무른 땅 때문에 기울었고 지금은 약 4도 기울어 있습니다.': 'A bell tower begun in 1173. Soft ground made it lean, now by about 4 degrees.',
+  '1889년 파리 만국박람회 때 세운 철탑입니다. 안테나를 포함한 높이는 330 m입니다.': 'An iron tower built for the 1889 Paris World Fair. It is 330 m tall including antennas.',
+  '1859년에 완공된 시계탑으로 정식 이름은 엘리자베스 타워입니다. 높이는 약 96 m입니다.': 'A clock tower completed in 1859, officially named the Elizabeth Tower. It is about 96 m tall.',
   // ---- 사람/사물/장소
   '작업자': 'worker', '침입자': 'intruder', '실종자': 'missing person', '방문자': 'visitor', '화재': 'fire', '누유': 'oil spill', '낙하물': 'fallen box',
   '물류창고': 'Warehouse', '사무동': 'Office', '컨테이너 야적장': 'Container yard', '주차장': 'Parking lot', '탱크 설비': 'Tank area',
   '공원/녹지': 'Park', '정문': 'Main gate', '단지': 'Site', '단지 내 도로': 'Site road', '단지 외부': 'Outside the site',
   '계단': 'Stairs', '험지': 'Rough', '허들': 'Hurdles', '블록': 'Blocks', '블록 밭': 'Blocks', '틈': 'Gaps', '틈 건너기': 'Gaps',
   '시소': 'Seesaw', '슬라럼': 'Slalom', '외나무다리': 'Beam', '사다리': 'Ladder',
-  '{n} {}': '{n} {}', '{n}회': '{n}', '[{}] {}': '[{}] {}', '[{}] ': '[{}] ',
+  '{n} {}': '{n} {}', '{n}회': '{n}',
 };
 
 // 태그가 섞인 문단: index.html 의 data-i18n 이름 -> 영어 HTML
