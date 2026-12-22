@@ -196,8 +196,14 @@ export class PiDog {
     this.moveLabel = 'Move';
     this.recoverName = 'RecoveryStand';
     this.dockLabel = 'StandDown';
-    this.buttons = ['StandUp', 'StandDown', 'BalanceStand', 'RecoveryStand', 'StopMove', 'Damp', 'Sit', 'RiseSit', 'Hello', 'Stretch', 'Dance1']
-      .map((n) => ({ label: n, api_id: SPORT_ID[n], param: {}, danger: n === 'Damp' }));
+    // 버튼 [화면 문구, 작은 글씨(SDK 이름과 번호), api_id, param]. common 은 모든 로봇이 같은 순서
+    const btn = (label, n) => [label, `${n} ${SPORT_ID[n]}`, SPORT_ID[n], {}];
+    this.buttons = {
+      common: [btn('기립', 'StandUp'), btn('밸런싱', 'BalanceStand'), btn('엎드림', 'StandDown'), btn('앉기', 'Sit'), btn('인사', 'Hello'),
+        btn('넘어짐 복구', 'RecoveryStand'), btn('정지', 'StopMove'), btn('힘 풀기', 'Damp')],
+      ownTitle: '4족 전용',
+      own: [btn('앉기 해제', 'RiseSit'), btn('기지개', 'Stretch'), btn('춤', 'Dance1')],
+    };
     this.speedModes = [[-1, 'Speed -1'], [0, 'Speed 0'], [1, 'Speed 1']];
 
     this.listeners = new Set();

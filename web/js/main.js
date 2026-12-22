@@ -332,15 +332,20 @@ class App {
 
   /** 로봇마다 다른 버튼과 문구 */
   _initRobotUI() {
-    const r = this.robot, box = $('sportBtns'), sel = $('speedLevel');
-    for (const c of r.buttons) {
+    const r = this.robot, sel = $('speedLevel');
+    const make = ([label, sdk, api, param]) => {
       const b = document.createElement('button');
-      b.textContent = c.label;
-      if (c.danger) b.className = 'danger';
+      b.innerHTML = '<span></span><small></small>';
+      b.firstChild.textContent = label;
+      b.lastChild.textContent = sdk;
+      if (label === '힘 풀기') { b.className = 'danger'; b.title = '관절 힘이 빠집니다. 서 있으면 쓰러집니다'; }
       // 버튼도 방향키와 같은 경로(시뮬 직접 / DDS 릴레이)로 SDK 요청을 보낸다
-      b.onclick = () => { this.teleop.request(c.api_id, c.param); if (c.label !== 'StopMove') this.auto.held = true; };
-      box.insertBefore(b, sel);
-    }
+      b.onclick = () => { this.teleop.request(api, param); if (label !== '정지') this.auto.held = true; };
+      return b;
+    };
+    $('sportBtns').prepend(...r.buttons.common.map(make));
+    $('ownTitle').textContent = r.buttons.ownTitle;
+    $('ownBtns').append(...r.buttons.own.map(make));
     sel.innerHTML = r.speedModes.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
     sel.value = r.speedLevel;
     sel.onchange = (e) => { const c = r.speedCmd(+e.target.value); this.teleop.request(c.api_id, c.param); };
@@ -352,7 +357,7 @@ class App {
     $('autoRecoveryText').textContent = '넘어지면 자동 복구 (시뮬 전용)';
     $('dpad').querySelector('[data-act="stand"]').title = `SetFsmId ${r.standSequence(1).map((x) => x[0]).join(' → ')}`;
     const d = $('dpad').querySelector('[data-act="down"]');
-    d.textContent = '앉기'; d.title = 'Squat';
+    d.textContent = '쪼그림'; d.title = 'Squat';
   }
 
   _resize() {

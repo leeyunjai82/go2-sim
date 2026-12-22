@@ -52,8 +52,7 @@ const SPECS = {
     cam: { link: 'd435_link', tilt: 0.17, forward: 0.03 }, // 위치는 URDF, 기울기는 시뮬 값 (URDF 의 장착각은 아래로 0.83 rad)
     crouch: 0.56, kcc: { r: 0.27, hh: 0.5, clear: 0.2 }, height: 1.32,
     gaitT: 0.92, raise: 0.055, vmax: 1.5,
-    buttons: [['1 Damp', 7101, { data: 1 }, true], ['4 StandUp', 7101, { data: 4 }], ['501 Balance', 7101, { data: 501 }], ['500 Start', 7101, { data: 500 }],
-      ['2 Squat', 7101, { data: 2 }], ['3 Sit', 7101, { data: 3 }], ['706 Squat2StandUp', 7101, { data: 706 }], ['702 Lie2StandUp', 7101, { data: 702 }]],
+    own: [['보행 시작', 'Start 500', 7101, { data: 500 }], ['앉기/서기 전환', 'Squat2StandUp 706', 7101, { data: 706 }]],
   },
   pitron: {
     foot: 'ankle_pitch_link',
@@ -67,12 +66,11 @@ const SPECS = {
     toeOut: 0.25,             // 깊이 앉을 때 발끝을 벌림: 나란히 두면 hip_roll 가동범위를 넘음
     crouch: 0.54, kcc: { r: 0.3, hh: 0.72, clear: 0.22 }, height: 1.82,
     gaitT: 1.04, raise: 0.065, vmax: 1.5,
-    buttons: [['1 Damp', 7101, { data: 1 }, true], ['4 StandUp', 7101, { data: 4 }], ['703 Balance', 7101, { data: 703 }], ['601 Start', 7101, { data: 601 }],
-      ['2 Squat', 7101, { data: 2 }], ['3 Sit', 7101, { data: 3 }]],
+    own: [['보행 시작', 'Start 601', 7101, { data: 601 }]],
   },
 };
-const COMMON_BUTTONS = [['StopMove', 7105, { velocity: [0, 0, 0], duration: 1 }], ['WaveHand', 7106, { data: 0 }], ['ShakeHand', 7106, { data: 2 }], ['ShakeHand End', 7106, { data: 3 }],
-  ['HighStand', 7104, { data: UINT32_MAX }], ['LowStand', 7104, { data: 0 }]];
+const OWN_BUTTONS = [['돌아서 인사', 'WaveHand 1', 7106, { data: 1 }], ['악수', 'ShakeHand 2', 7106, { data: 2 }], ['악수 끝', 'ShakeHand 3', 7106, { data: 3 }],
+  ['높게 서기', 'HighStand', 7104, { data: UINT32_MAX }], ['낮게 서기', 'LowStand', 7104, { data: 0 }]];
 
 // SetSpeedMode 별 최고 전진 속도 [m/s] (Unitree 개발자 문서의 G1 표. pitron 도 같은 표를 쓰며 확인 필요)
 const SPEED_MODE = [1.0, 2.0, 2.7, 3.0];
@@ -176,7 +174,14 @@ export class Humanoid {
     this.moveLabel = 'SetVelocity';
     this.recoverName = this.spec.fsmNames[this.spec.fsm.lie];
     this.dockLabel = 'Squat';
-    this.buttons = [...this.spec.buttons, ...COMMON_BUTTONS].map(([label, api_id, param, danger]) => ({ label, api_id, param, danger }));
+    // 버튼 [화면 문구, 작은 글씨(SDK 이름과 번호), api_id, param]. common 은 모든 로봇이 같은 순서
+    const F = this.spec.fsm, fsm = (label, id) => [label, `${this.spec.fsmNames[id]} ${id}`, ID.SetFsmId, { data: id }];
+    this.buttons = {
+      common: [fsm('기립', F.stand), fsm('밸런싱', F.start), fsm('쪼그림', F.squat), fsm('앉기', 3), ['인사', 'WaveHand 0', ID.SetTaskId, { data: 0 }],
+        fsm('넘어짐 복구', F.lie), ['정지', 'StopMove', ID.SetVelocity, { velocity: [0, 0, 0], duration: 1 }], fsm('힘 풀기', 1)],
+      ownTitle: '휴머노이드 전용',
+      own: [...this.spec.own, ...OWN_BUTTONS],
+    };
     this.speedModes = SPEED_MODE.map((v, i) => [i, `SpeedMode ${i}`]);
 
     this.pos = V(); this.yaw = 0; this.roll = 0; this.pitch = 0;
